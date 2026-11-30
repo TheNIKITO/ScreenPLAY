@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com http://127.0.0.1:* ws://127.0.0.1:*; media-src 'self' blob: mediastream:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com https://*.workers.dev https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com http://127.0.0.1:* ws://127.0.0.1:*; media-src 'self' blob: mediastream:">
 <title>ScreenPLAY</title>
 <script src="theme-boot.js"></script>
 <style>
@@ -1148,6 +1148,10 @@
         <div class="set-row">
           <span class="set-text"><b>Transmitir com som do PC</b><small id="setAudioNote">Tela inteira: sem o Discord. Uma janela: só o som dela. Nunca o microfone.</small></span>
           <label class="switch"><input type="checkbox" id="setAudio" aria-label="Transmitir com som do PC"></label>
+        </div>
+        <div class="set-row">
+          <span class="set-text"><b>Testar conexão</b><small id="netTestNote"></small></span>
+          <button id="netTestBtn" class="btn" type="button">Testar</button>
         </div>
       </section>
 

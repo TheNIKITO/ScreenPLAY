@@ -290,7 +290,7 @@ function registerIpc() {
   ipcMain.handle('tav:hardware', () => hardwareInfo());
   ipcMain.handle('tav:settings-get', () => getAppSettings());
   // Testes: TAV_FIREBASE_EMULATOR=127.0.0.1 usa o Firebase local (emulador) em vez do de verdade.
-  ipcMain.handle('tav:dev-flags', () => ({ emulator: process.env.TAV_FIREBASE_EMULATOR || '' }));
+  ipcMain.handle('tav:dev-flags', () => ({ emulator: process.env.TAV_FIREBASE_EMULATOR || '', relay: process.env.TAV_RELAY_URL || '' }));
   // Ausente automático: se o PC está parado (sem mouse/teclado) há `secs` segundos, ou com a tela bloqueada.
   ipcMain.handle('tav:idle-state', (_e, secs) => {
     const s = Math.max(60, Math.min(3600, Number(secs) || 600));

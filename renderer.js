@@ -5,6 +5,11 @@
 // conferida por quem cuida da sala). Versões antigas não acham as salas novas — a atualização
 // automática resolve isso ao abrir. As salas agora moram nos grupos: o código é o ID do canal.
 const PREFIX = 'screenplay-v3-';
+// Relé (TURN da Cloudflare): quando a internet de alguém não aceita conexão direta, a imagem passa por
+// ele. O serviço em cloud/turn-worker.js entrega uma senha temporária só pra quem está logado.
+const RELAY_URL = 'https://screenplay-turn.streamplay-pix.workers.dev/';
+let relayUrl = RELAY_URL;   // TAV_RELAY_URL troca, só pra testes
+const STUN_ONLY = [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }];
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 // hint 'detail' = segura a resolução. ('motion' derrubava 1080p60 para 640x360 enquanto a banda subia.)
 // bitrate = teto. Com 10 Mbps no 1080p60, cenas pesadas faziam o codificador jogar quadros fora
@@ -316,9 +321,50 @@ function tuneSdp(sdp, encoder) {
 }
 
 // ---------------- conexão com o servidor de sinalização ----------------
-function openPeer(id) {
+// Servidores de conexão: os do relé (se o serviço responder) ou só os de conexão direta.
+// A senha do relé vale 48 h; o app reaproveita por metade disso.
+const RELAY = { servers: null, until: 0, failUntil: 0, loading: null, last: '' };
+function relayServers() {
+  const now = Date.now();
+  if (RELAY.servers && now < RELAY.until) return Promise.resolve(RELAY.servers);
+  if (!relayUrl || now < RELAY.failUntil) return Promise.resolve(STUN_ONLY);
+  if (!RELAY.loading) {
+    RELAY.loading = (async () => {
+      try {
+        const token = await window.SPAuth.idToken();
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 6000);
+        let res;
+        try {
+          res = await fetch(relayUrl, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: ctl.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!res.ok) throw new Error(`o serviço do relé respondeu ${res.status}`);
+        const data = await res.json();
+        if (!Array.isArray(data.iceServers) || !data.iceServers.length) throw new Error('o serviço do relé veio vazio');
+        RELAY.servers = data.iceServers;
+        RELAY.until = Date.now() + Math.max(600, (Number(data.ttl) || 0) / 2) * 1000;
+        RELAY.last = '';
+      } catch (err) {
+        console.warn('[relé]', err);
+        RELAY.last = err && err.name === 'AbortError' ? 'o serviço do relé não respondeu' : String((err && err.message) || err);
+        RELAY.servers = null;
+        RELAY.until = 0;
+        RELAY.failUntil = Date.now() + 60000;   // não fica tentando a cada sala
+      } finally {
+        RELAY.loading = null;
+      }
+      return RELAY.servers;
+    })();
+  }
+  return RELAY.loading.then((servers) => servers || STUN_ONLY);
+}
+
+async function openPeer(id) {
+  const iceServers = await relayServers();
   return new Promise((resolve, reject) => {
-    const peer = new Peer(id, { debug: 1 });
+    const peer = new Peer(id, { debug: 1, config: { iceServers } });
     let opened = false;
     const timer = setTimeout(() => {
       if (!opened) { peer.destroy(); reject({ type: 'timeout' }); }
@@ -628,7 +674,10 @@ async function connectStream() {
   stopHosting();
   try { peer.destroy(); } catch {}
   if (S.peer === peer) S.peer = null;
-  return { error: S.leaving ? '' : 'Não consegui entrar na sala. Confira sua internet e tente de novo.' };
+  return {
+    error: S.leaving ? '' : 'Não consegui me conectar com quem está na sala. Se acontecer sempre com a mesma pessoa, '
+      + 'vocês dois podem usar Configurações → Transmissão → Testar conexão.',
+  };
 }
 
 async function joinStream(gid, ch) {
@@ -4199,6 +4248,7 @@ async function startAccount() {
   if (IS_APP && window.tav.devFlags) {
     try { flags = await window.tav.devFlags(); } catch { flags = {}; }
   }
+  if (flags.relay) relayUrl = flags.relay;
   window.SPAuth.onChange(onAccountChange);
   try {
     await window.SPAuth.init({ emulator: flags.emulator || '' });
@@ -4332,6 +4382,7 @@ async function fillSettings() {
   $('setEncoder').value = prefs.encoder;
   markEncoderApply();
   $('setAudio').checked = prefs.audio;
+  if (!netTesting) { $('netTestNote').textContent = NET_TEST_HINT; $('netTestNote').style.color = ''; }
   $('setLinkPreview').checked = store('tav-link-preview') !== '0';
   const vol = Math.round(sfxVolume * 100);
   $('setSfxVol').value = vol;
@@ -4421,6 +4472,59 @@ async function checkUpdateNow() {
   if (r.status === 'ready') {
     $('updateText').textContent = `Versão ${r.version} pronta!`;
     $('updateBar').classList.remove('hidden');
+  }
+}
+
+// ---------------- testar conexão (Configurações → Transmissão) ----------------
+// Mostra se esta internet consegue conexão direta e se o relé responde — pra quando alguém não entra na sala.
+const NET_TEST_HINT = 'Confere se a sua internet fala direto com os amigos e se o relé está funcionando. '
+  + 'Use quando alguém não conseguir entrar na sala (vocês dois).';
+let netTesting = false;
+async function gatherKinds(iceServers, ms) {
+  const pc = new RTCPeerConnection({ iceServers });
+  pc.createDataChannel('teste');
+  const kinds = new Set();
+  pc.onicecandidate = (e) => {
+    const m = e.candidate && / typ (\w+)/.exec(e.candidate.candidate);
+    if (m) kinds.add(m[1]);
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    pc.onicegatheringstatechange = () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(timer); resolve(); }
+    };
+  });
+  pc.close();
+  return kinds;
+}
+async function testConnection() {
+  if (netTesting) return;
+  netTesting = true;
+  const btn = $('netTestBtn');
+  const out = $('netTestNote');
+  btn.disabled = true;
+  out.style.color = '';
+  out.textContent = 'Testando… (uns 10 segundos)';
+  try {
+    RELAY.until = 0;        // pega uma senha nova do relé
+    RELAY.failUntil = 0;
+    const servers = await relayServers();
+    const kinds = await gatherKinds(servers, 9000);
+    const direct = kinds.has('srflx');
+    const relay = kinds.has('relay');
+    const parts = [direct ? '✓ Conexão direta: ok' : '✗ Conexão direta: sua internet não respondeu'];
+    if (!relayUrl) parts.push('— Relé: ainda não configurado');
+    else if (relay) parts.push('✓ Relé: funcionando (se a conexão direta falhar, a imagem passa por ele)');
+    else parts.push(`✗ Relé: não funcionou${RELAY.last ? ` (${RELAY.last})` : ''}`);
+    out.textContent = parts.join(' · ');
+    out.style.color = relay || (!relayUrl && direct) ? 'var(--good)' : direct || relay ? 'var(--warn)' : 'var(--bad)';
+  } catch (err) {
+    out.textContent = 'Não consegui testar agora: ' + ((err && err.message) || err);
+    out.style.color = 'var(--bad)';
+  } finally {
+    btn.disabled = false;
+    netTesting = false;
   }
 }
 
@@ -4540,6 +4644,7 @@ $('setQuality').addEventListener('change', (e) => store('tav-quality', e.target.
 $('setEncoder').addEventListener('change', markEncoderApply);
 $('setEncoderApply').onclick = applyEncoder;
 $('setAudio').addEventListener('change', (e) => store('tav-audio', e.target.checked ? '1' : '0'));
+$('netTestBtn').onclick = testConnection;
 $('setLinkPreview').addEventListener('change', (e) => {
   store('tav-link-preview', e.target.checked ? '1' : '0');
   renderMessages();
