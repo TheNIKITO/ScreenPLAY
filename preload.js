@@ -35,4 +35,8 @@ contextBridge.exposeInMainWorld('tav', {
   // Fechando a janela: a página avisa "offline" e libera (ou o app fecha sozinho em 1,5 s).
   onClosing: (cb) => listen('tav:closing', cb),
   canClose: () => ipcRenderer.send('tav:can-close'),
+  // Links para o OBS (Fonte de navegador): endereço, recados da página do OBS e respostas.
+  obsInfo: () => ipcRenderer.invoke('tav:obs-info'),
+  onObs: (cb) => listen('tav:obs', cb),
+  obsSend: (sid, msg) => ipcRenderer.send('tav:obs-send', String(sid), msg),
 });

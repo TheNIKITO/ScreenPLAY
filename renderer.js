@@ -32,6 +32,7 @@ const ICON = {
   close:  '<path d="M18 6 6 18M6 6l12 12"/>',
   screen: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   cam:    '<path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
+  link:   '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   popout: '<path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   file:   '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
@@ -136,7 +137,7 @@ function setNet(text, cls) {
     el.className = 'status ' + (cls || '');
   }
 }
-async function copy(text, okMsg) {
+async function copy(text, okMsg, ms) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -145,7 +146,7 @@ async function copy(text, okMsg) {
     try { document.execCommand('copy'); } catch {}
     ta.remove();
   }
-  toast(okMsg);
+  toast(okMsg, ms ? 'ok' : '', ms || 4000);
 }
 function peerErrMsg(err) {
   switch (err && err.type) {
@@ -912,6 +913,7 @@ function renderShareUI() {
     hint.title = `${what} · ${n} ${n === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} · ${som}${enc}`;
   }
   $('selfBox').classList.toggle('cam', sharing && S.cam);
+  $('selfObs').classList.toggle('hidden', !(sharing && S.cam && IS_APP));
   renderVoice();
   updateAwake();
   updatePresence();
@@ -977,6 +979,7 @@ function watch(id) {
   const p = S.view.get(id);
   if (!p || !p.sharing || S.tiles.has(id)) return;
   const seq = p.seq;
+  noAuto.delete(popKey(id));
   S.watching.set(id, seq);
   S.focus = id;   // a que eu escolhi assistir abre em destaque
   if (!relay(id, { t: 'watch', on: true, seq })) {
@@ -995,6 +998,8 @@ function watch(id) {
 
 function unwatch(id) {
   closePop(popKey(id));   // parou de assistir de propósito: a janela separada fecha junto
+  const p = S.view.get(id);
+  if (p) noAuto.set(popKey(id), p.seq);
   S.watching.delete(id);
   relay(id, { t: 'watch', on: false });
   removeTile(id);
@@ -1250,8 +1255,8 @@ function camError(err) {
     return 'Nenhuma câmera encontrada. Confira se ela está ligada no PC.';
   }
   if (n === 'NotReadableError' || n === 'AbortError' || n === 'TrackStartError') {
-    return 'A câmera está sendo usada por outro programa (o OBS, por exemplo). No OBS, ligue a “Câmera virtual” ' +
-      'e escolha “OBS Virtual Camera” na lista ao lado — ou feche o programa que está com a câmera.';
+    return 'A câmera está sendo usada por outro programa (o OBS, por exemplo). Tire a webcam do OBS (ou feche o ' +
+      'programa que está com ela) e tente de novo. Depois, leve a câmera pro OBS pelo botão “Link OBS” da sua prévia.';
   }
   if (n === 'NotAllowedError') {
     return 'O Windows não deixou usar a câmera. Em Configurações do Windows → Privacidade e segurança → Câmera, ' +
@@ -1301,6 +1306,8 @@ function renderCamPick() {
     : '';
 }
 
+$('selfObs').onclick = () => copyObsLink('eu', 'sua');
+$('setObsCopy').onclick = () => copyObsLink('eu', 'sua');
 $('camSel').onchange = () => {
   store('tav-cam', $('camSel').value);
   camOpen($('camSel').value);
@@ -1469,6 +1476,7 @@ function beginShare(stream, q, prefs, cam) {
   sendState();
   renderShareUI();
   renderStage();
+  obsSync();
   sfx('live');
 }
 
@@ -1486,6 +1494,7 @@ function stopShare(silent) {
   S.watchers = new Set();
   for (const id of [...S.outCalls.keys()]) closeOut(id);
   $('selfPreview').srcObject = null;
+  obsSync();
   $('reactLayer').textContent = '';
   if (!silent) {
     sendState();
@@ -1632,7 +1641,8 @@ function makeTile(id, seq, call) {
         <button class="ib mute" type="button" title="Silenciar">${svg(ICON.vol)}</button>
         <input class="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
       </div>
-      <button class="ib pop" type="button" title="Abrir numa janela separada (pra capturar no OBS)">${svg(ICON.popout)}</button>
+      <button class="ib obs" type="button" title="Copiar o link desta câmera para o OBS (Fonte de navegador)">${svg(ICON.link)}</button>
+      <button class="ib pop" type="button" title="Abrir numa janela separada">${svg(ICON.popout)}</button>
       <button class="ib fs" type="button" title="Tela cheia (ou clique duas vezes)">${svg(ICON.fs)}</button>
       <button class="ib stopw" type="button" title="Parar de assistir">${svg(ICON.close)}</button>
     </div>`;
@@ -1681,6 +1691,11 @@ function makeTile(id, seq, call) {
   };
   el.querySelector('.fs').onclick = toggleFs;
   el.querySelector('.pop').onclick = () => popOut(id);
+  el.querySelector('.obs').onclick = () => {
+    const key = popKey(id);
+    if (!key.startsWith('u:')) { toast('Não deu pra gerar o link dessa pessoa.', 'err'); return; }
+    copyObsLink('u/' + key.slice(2), `de ${nameOf(id)}`);
+  };
   el.querySelector('.stopw').onclick = () => unwatch(id);
   video.ondblclick = toggleFs;
   // Clicar numa tela pequena (embaixo) traz ela pro destaque.
@@ -1834,16 +1849,128 @@ function feedPop(pop) {
 }
 // Depois de qualquer mudança na sala: acha a pessoa de cada janela (pode ter voltado com outro id)
 // e, se ela está transmitindo e eu não estou assistindo, volta a assistir sozinho.
+// Vale também pra quem tem link do OBS aberto. Se eu parei de assistir de propósito, só volta
+// sozinho quando a pessoa começar uma transmissão nova.
+const noAuto = new Map();   // chave da pessoa -> seq da transmissão que eu fechei
 function popsFollow() {
   for (const pop of [...POPS.values()]) {
     if (pop.win.closed) { POPS.delete(pop.key); continue; }
     const id = [...S.view.keys()].find((pid) => pid !== S.myId && popKey(pid) === pop.key);
     if (id) pop.id = id;
-    const p = id && S.view.get(id);
-    if (p && p.sharing && S.entered && !S.leaving && !S.tiles.has(id) && !S.watching.has(id)) watch(id);
-    feedPop(pop);
+  }
+  const keys = new Set([...POPS.keys(), ...obsKeys()]);
+  for (const [id, p] of S.view) {
+    if (id === S.myId || !keys.has(popKey(id))) continue;
+    if (p.sharing && S.entered && !S.leaving && !S.tiles.has(id) && !S.watching.has(id) && noAuto.get(popKey(id)) !== p.seq) watch(id);
+  }
+  for (const pop of POPS.values()) feedPop(pop);
+  obsSync();
+}
+// ---------------- links para o OBS ("Fonte de navegador") ----------------
+// O OBS abre uma página do próprio PC (servida pelo main.js) e ela recebe daqui, por WebRTC local,
+// só uma imagem: a minha câmera (/eu) ou a de um amigo (/u/<conta>). Funciona com o ScreenPLAY
+// minimizado. Se a imagem trocar (a pessoa religou a câmera, voltou à sala), a conexão é refeita.
+const OBS = { sessions: new Map(), info: null };   // sid -> { sid, slot, pc, n, sig }
+const OBS_BITRATE = 20000000;   // no mesmo PC: qualidade alta sem custo de internet
+
+async function obsLink(slot) {
+  if (!IS_APP || !window.tav.obsInfo) return '';
+  try { OBS.info = await window.tav.obsInfo(); } catch { OBS.info = null; }
+  if (!OBS.info || !OBS.info.port) return '';
+  return `http://127.0.0.1:${OBS.info.port}/${slot}?k=${OBS.info.key}`;
+}
+async function copyObsLink(slot, who) {
+  const url = await obsLink(slot);
+  if (!url) { toast('O link do OBS não está disponível (outro programa ocupando a porta?). Feche e abra o ScreenPLAY.', 'err', 8000); return; }
+  await copy(url, `Link da câmera ${who} copiado! No OBS: Fontes → + → “Navegador” → cole o link em URL e use ` +
+    'largura 1920 e altura 1080. Pode deixar o ScreenPLAY minimizado.', 12000);
+}
+// A imagem que vai pra cada link: a minha câmera (sem o meu microfone — o OBS já pega o seu) ou a
+// tela que estou recebendo do amigo (com o som dele).
+function obsSource(slot) {
+  if (slot === 'eu') {
+    if (!S.localStream || !S.cam) return null;
+    const v = S.localStream.getVideoTracks();
+    return v.length ? new MediaStream(v) : null;
+  }
+  for (const [id, tile] of S.tiles) {
+    if ('u/' + (popKey(id).startsWith('u:') ? popKey(id).slice(2) : '') === slot && tile.video.srcObject) return tile.video.srcObject;
+  }
+  return null;
+}
+const trackSig = (stream) => (stream ? stream.getTracks().map((t) => t.id).sort().join(',') : '');
+
+function obsSync() {
+  for (const ses of OBS.sessions.values()) {
+    const src = obsSource(ses.slot);
+    const sig = trackSig(src);
+    if (sig === ses.sig) continue;
+    ses.sig = sig;
+    obsOffer(ses, src).catch((err) => console.warn('[obs]', err));
   }
 }
+async function obsOffer(ses, src) {
+  if (ses.pc) { try { ses.pc.close(); } catch {} }
+  ses.pc = null;
+  const n = ++ses.n;
+  if (!src) { window.tav.obsSend(ses.sid, { t: 'idle' }); return; }
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  ses.pc = pc;
+  for (const track of src.getTracks()) {
+    const tr = pc.addTransceiver(track, { direction: 'sendonly', streams: [src] });
+    if (track.kind === 'video') {
+      // H.264 primeiro (placa de vídeo); se o navegador do OBS não tiver, cai pro VP8 sozinho.
+      const caps = RTCRtpSender.getCapabilities('video').codecs;
+      const rank = (c) => (/h264/i.test(c.mimeType) ? 0 : /vp8/i.test(c.mimeType) ? 1 : /h265|av1|vp9/i.test(c.mimeType) ? 3 : 2);
+      try { tr.setCodecPreferences(caps.slice().sort((a, b) => rank(a) - rank(b)).filter((c) => !/h265/i.test(c.mimeType))); } catch {}
+    }
+  }
+  pc.addEventListener('connectionstatechange', async () => {
+    if (pc.connectionState !== 'connected') return;
+    for (const sender of pc.getSenders()) {
+      if (!sender.track || sender.track.kind !== 'video') continue;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || !params.encodings.length) continue;
+        params.encodings[0].maxBitrate = OBS_BITRATE;
+        params.degradationPreference = 'maintain-resolution';
+        await sender.setParameters(params);
+      } catch (e) { console.warn('[obs] bitrate', e); }
+    }
+  });
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((res) => {
+    if (pc.iceGatheringState === 'complete') return res();
+    const t = setTimeout(res, 2000);
+    pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+  });
+  if (ses.pc !== pc || ses.n !== n) return;
+  window.tav.obsSend(ses.sid, { t: 'offer', n, sdp: pc.localDescription.sdp });
+}
+function onObsEvent(ev) {
+  if (!ev || typeof ev.sid !== 'string') return;
+  if (ev.type === 'open') {
+    const old = OBS.sessions.get(ev.sid);
+    if (old && old.pc) { try { old.pc.close(); } catch {} }
+    OBS.sessions.set(ev.sid, { sid: ev.sid, slot: String(ev.slot || ''), pc: null, n: 0, sig: null });
+    popsFollow();   // link de um amigo que está transmitindo: começa a assistir sozinho
+    obsSync();
+  } else if (ev.type === 'close') {
+    const ses = OBS.sessions.get(ev.sid);
+    OBS.sessions.delete(ev.sid);
+    if (ses && ses.pc) { try { ses.pc.close(); } catch {} }
+  } else if (ev.type === 'msg') {
+    const ses = OBS.sessions.get(ev.sid);
+    const msg = ev.msg || {};
+    if (ses && ses.pc && msg.t === 'answer' && msg.n === ses.n && typeof msg.sdp === 'string') {
+      ses.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).catch((err) => console.warn('[obs] answer', err));
+    }
+  }
+}
+if (IS_APP && window.tav.onObs) window.tav.onObs(onObsEvent);
+// Pessoas que têm link do OBS aberto (chave igual à da janela separada: 'u:<conta>').
+const obsKeys = () => new Set([...OBS.sessions.values()].filter((s) => s.slot.startsWith('u/')).map((s) => 'u:' + s.slot.slice(2)));
+
 function closePop(key) {
   const pop = POPS.get(key);
   POPS.delete(key);

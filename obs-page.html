@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>ScreenPLAY · OBS</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  video { width: 100vw; height: 100vh; object-fit: contain; display: block; background: transparent; }
+  video.off { visibility: hidden; }
+</style>
+</head>
+<body>
+<video id="v" class="off" autoplay playsinline></video>
+<script>
+// Página da "Fonte de navegador" do OBS. Recebe do ScreenPLAY (no mesmo PC) só uma imagem: a sua
+// câmera (/eu) ou a de um amigo (/u/<conta>), por WebRTC local. Sem imagem = fundo transparente.
+// Se o ScreenPLAY fechar, fica tentando de novo sozinha a cada 3 s.
+(() => {
+  const q = new URLSearchParams(location.search);
+  const slot = location.pathname.replace(/^\//, '');
+  const key = q.get('k') || '';
+  const sid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const video = document.getElementById('v');
+  let pc = null;
+  let gen = 0;
+
+  const post = (msg) => fetch('/s', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ k: key, sid, msg }),
+  }).catch(() => {});
+
+  function stop() {
+    if (pc) { try { pc.close(); } catch {} }
+    pc = null;
+    video.srcObject = null;
+    video.classList.add('off');
+  }
+  const gathered = (p) => new Promise((res) => {
+    if (p.iceGatheringState === 'complete') return res();
+    const t = setTimeout(res, 2000);
+    p.addEventListener('icegatheringstatechange', () => {
+      if (p.iceGatheringState === 'complete') { clearTimeout(t); res(); }
+    });
+  });
+
+  async function onOffer(msg) {
+    stop();
+    const n = msg.n;
+    gen = n;
+    const p = new RTCPeerConnection({ iceServers: [] });
+    pc = p;
+    const stream = new MediaStream();
+    p.ontrack = (e) => {
+      stream.addTrack(e.track);
+      video.srcObject = stream;
+      video.muted = false;
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+    };
+    video.onplaying = () => video.classList.remove('off');
+    p.onconnectionstatechange = () => {
+      if (pc === p && (p.connectionState === 'failed' || p.connectionState === 'closed')) stop();
+    };
+    await p.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+    if (q.get('teste') === 'vp8') {   // só nos testes: finge um navegador sem H.264
+      for (const tr of p.getTransceivers()) {
+        const caps = RTCRtpReceiver.getCapabilities(tr.receiver.track.kind);
+        if (tr.receiver.track.kind === 'video') tr.setCodecPreferences(caps.codecs.filter((c) => !/h264|h265/i.test(c.mimeType)));
+      }
+    }
+    await p.setLocalDescription(await p.createAnswer());
+    await gathered(p);
+    if (pc !== p || gen !== n) return;
+    post({ t: 'answer', n, sdp: p.localDescription.sdp });
+  }
+
+  const es = new EventSource(`/s?slot=${encodeURIComponent(slot)}&k=${encodeURIComponent(key)}&sid=${sid}`);
+  es.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.t === 'offer') onOffer(msg).catch((err) => console.warn('[obs]', err));
+    else if (msg.t === 'idle') stop();
+  };
+  es.onerror = () => stop();   // ScreenPLAY fechou: o EventSource tenta de novo sozinho
+})();
+</script>
+</body>
+</html>

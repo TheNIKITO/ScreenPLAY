@@ -1,6 +1,8 @@
 const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, powerMonitor, powerSaveBlocker, screen, session, shell } = require('electron');
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
@@ -42,7 +44,7 @@ const launchedMinimized = process.argv.includes('--minimized');
 const RELEASES_URL = 'https://github.com/TheNIKITO/ScreenPLAY/releases';
 
 // Configurações que o lado Windows precisa antes da página abrir (salvas em userData/settings.json).
-let settings = { startMinimized: false, windowBg: '#0a0a0a' };
+let settings = { startMinimized: false, windowBg: '#0a0a0a', obsKey: '' };
 function settingsFile() { return path.join(app.getPath('userData'), 'settings.json'); }
 function loadSettings() {
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* primeira vez */ }
@@ -101,6 +103,7 @@ async function start() {
   Menu.setApplicationMenu(null);
   loadSettings();
   registerIpc();
+  startObsServer();
   // TAV_NO_DISCORD=1 nos testes: as cópias de teste não mexem no status do Discord de quem usa o PC.
   if (!process.env.TAV_NO_DISCORD) presence.start(DISCORD_APP_ID, (msg) => console.log('[discord]', msg));
   registerDisplayMedia();
@@ -208,6 +211,7 @@ function createMain() {
   lockDown(mainWin);
   allowPopOuts(mainWin);
   mainWin.webContents.on('did-finish-load', notifyUpdateReady);
+  mainWin.webContents.on('did-finish-load', () => { for (const [sid, ses] of obsSessions) toPage({ type: 'open', sid, slot: ses.slot }); });
   mainWin.once('ready-to-show', () => {
     if (launchedMinimized) mainWin.minimize();   // aparece só na barra de tarefas
     else mainWin.show();
@@ -230,6 +234,109 @@ function createMain() {
     for (const w of popOuts) if (!w.isDestroyed()) w.destroy();   // sem a principal, o app fecha de vez
   });
   mainWin.loadFile(path.join(__dirname, 'index.html'));
+}
+
+// ---------------- links para o OBS ("Fonte de navegador") ----------------
+// Um servidorzinho só no próprio PC (127.0.0.1). O OBS abre http://127.0.0.1:47830/eu?k=… (a sua câmera)
+// ou /u/<conta>?k=… (a câmera de um amigo); a página (obs-page.html) recebe a imagem do ScreenPLAY por
+// WebRTC local. A chave k fica salva no PC: sem ela, nenhum site aberto no navegador consegue pegar a
+// imagem. Os recados da conexão passam por aqui (EventSource pra lá, POST pra cá) até a página do app.
+const OBS_PORTS = [47830, 47831, 47832, 47833, 47834];
+const obsSessions = new Map();   // sid -> { slot, res }
+let obsPort = 0;
+const OBS_SLOT = /^(eu|u\/[A-Za-z0-9_-]{1,128})$/;
+
+function obsKey() {
+  if (!/^[a-f0-9]{32}$/.test(settings.obsKey || '')) {
+    settings.obsKey = crypto.randomBytes(16).toString('hex');
+    saveSettings();
+  }
+  return settings.obsKey;
+}
+function toPage(msg) {
+  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('tav:obs', msg);
+}
+function keyOk(k) {
+  const a = Buffer.from(String(k || ''));
+  const b = Buffer.from(obsKey());
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function startObsServer() {
+  const server = http.createServer((req, res) => {
+    const deny = (code, text) => { res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(text); };
+    // Só o próprio PC e só esta página (protege contra sites tentando falar com o 127.0.0.1).
+    const host = String(req.headers.host || '');
+    if (host !== `127.0.0.1:${obsPort}` && host !== `localhost:${obsPort}`) return deny(403, 'Endereço inválido.');
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${host}`) return deny(403, 'Origem inválida.');
+    let url;
+    try { url = new URL(req.url, `http://${host}`); } catch { return deny(400, 'Endereço inválido.'); }
+    const slot = url.pathname.replace(/^\//, '');
+
+    if (req.method === 'GET' && OBS_SLOT.test(slot)) {
+      if (!keyOk(url.searchParams.get('k'))) return deny(403, 'Link inválido. Copie o link de novo no ScreenPLAY.');
+      fs.readFile(path.join(__dirname, 'obs-page.html'), (err, html) => {
+        if (err) return deny(500, 'Erro.');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(html);
+      });
+      return;
+    }
+    if (req.method === 'GET' && slot === 's') {
+      const sid = String(url.searchParams.get('sid') || '');
+      const want = String(url.searchParams.get('slot') || '');
+      if (!keyOk(url.searchParams.get('k')) || !OBS_SLOT.test(want) || !/^[a-z0-9]{8,40}$/.test(sid)) return deny(403, 'Não.');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      res.write('retry: 3000\n\n');
+      const old = obsSessions.get(sid);
+      if (old) { try { old.res.end(); } catch {} }
+      const ses = { slot: want, res };
+      obsSessions.set(sid, ses);
+      const beat = setInterval(() => { try { res.write(': ok\n\n'); } catch {} }, 20000);
+      req.on('close', () => {
+        clearInterval(beat);
+        if (obsSessions.get(sid) !== ses) return;
+        obsSessions.delete(sid);
+        toPage({ type: 'close', sid });
+      });
+      toPage({ type: 'open', sid, slot: want });
+      return;
+    }
+    if (req.method === 'POST' && slot === 's') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (c) => { body += c; if (body.length > 200000) req.destroy(); });
+      req.on('end', () => {
+        let data;
+        try { data = JSON.parse(body); } catch { return deny(400, 'Não.'); }
+        if (!data || !keyOk(data.k) || !obsSessions.has(String(data.sid)) || !data.msg || typeof data.msg !== 'object') return deny(403, 'Não.');
+        toPage({ type: 'msg', sid: String(data.sid), msg: data.msg });
+        res.writeHead(204);
+        res.end();
+      });
+      return;
+    }
+    deny(404, 'Não encontrado.');
+  });
+  let i = 0;
+  const tryListen = () => {
+    if (i >= OBS_PORTS.length) { console.warn('[obs] nenhuma porta livre'); return; }
+    const port = OBS_PORTS[i++];
+    server.once('error', tryListen);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', tryListen);
+      obsPort = port;
+    });
+  };
+  tryListen();
+
+  ipcMain.handle('tav:obs-info', () => ({ port: obsPort, key: obsKey() }));
+  ipcMain.on('tav:obs-send', (_e, sid, msg) => {
+    const ses = obsSessions.get(String(sid));
+    if (!ses || !msg || typeof msg !== 'object') return;
+    try { ses.res.write(`data: ${JSON.stringify(msg)}\n\n`); } catch {}
+  });
 }
 
 // ---------------- atualização automática ----------------
