@@ -256,6 +256,15 @@
   .sname img { width: 16px; height: 16px; flex: none; }
   .sname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .src-empty { grid-column: 1 / -1; color: var(--muted); text-align: center; padding: 48px 0; }
+  .cam-pick { padding: 16px 18px; display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 18px; min-height: 220px; overflow-y: auto; }
+  .cam-view { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; align-self: start; }
+  .cam-view video { width: 100%; height: 100%; object-fit: contain; display: block; transform: scaleX(-1); }
+  .cam-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 22px; text-align: center; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+  .cam-opts { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .cam-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .cam-tip { font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .cam-tip b { color: var(--text); font-weight: 600; }
+  .preview.cam video { transform: scaleX(-1); }
   .sheet footer { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--line); }
   .sheet footer .note { flex: 1; color: var(--muted); font-size: 13px; }
 
@@ -1053,8 +1062,22 @@
     <div class="tabs">
       <button class="tab active" data-kind="screen" type="button">Tela inteira</button>
       <button class="tab" data-kind="window" type="button">Uma janela</button>
+      <button class="tab" data-kind="camera" type="button">Câmera</button>
     </div>
     <div id="srcGrid" class="src-grid"></div>
+    <div id="camPick" class="cam-pick hidden">
+      <div class="cam-view">
+        <video id="camPreview" muted playsinline autoplay></video>
+        <div id="camMsg" class="cam-msg">Abrindo a câmera…</div>
+      </div>
+      <div class="cam-opts">
+        <label class="cam-field"><span>Câmera</span><select id="camSel"></select></label>
+        <label class="cam-field"><span>Microfone</span><select id="micSel"></select></label>
+        <small class="cam-tip">A sua prévia aparece espelhada; quem assiste vê do jeito certo.</small>
+        <small class="cam-tip">Vai usar a mesma câmera no OBS também? Uma câmera não abre em dois programas ao mesmo tempo:
+          no OBS, ligue a <b>Câmera virtual</b> e escolha <b>OBS Virtual Camera</b> aqui.</small>
+      </div>
+    </div>
     <footer>
       <span id="pickNote" class="note"></span>
       <button id="pickCancel" class="btn" type="button">Cancelar</button>

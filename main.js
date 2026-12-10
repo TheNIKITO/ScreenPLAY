@@ -12,6 +12,9 @@ if (process.env.TAV_PROFILE) {
   app.setPath('userData', path.join(app.getPath('temp'), 'screenplay-' + process.env.TAV_PROFILE));
 }
 app.setAppUserModelId('com.screenplay.app');
+// Janela coberta por outras continua desenhando a imagem. Sem isso o Chromium "pausa" a janela
+// separada quando ela fica atrás de outra, e o OBS (Captura de janela) pega a imagem congelada.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 // Aplicativo "ScreenPLAY" no Discord Developer Portal (o nome dele aparece em "Jogando ScreenPLAY").
@@ -98,7 +101,8 @@ async function start() {
   Menu.setApplicationMenu(null);
   loadSettings();
   registerIpc();
-  presence.start(DISCORD_APP_ID, (msg) => console.log('[discord]', msg));
+  // TAV_NO_DISCORD=1 nos testes: as cópias de teste não mexem no status do Discord de quem usa o PC.
+  if (!process.env.TAV_NO_DISCORD) presence.start(DISCORD_APP_ID, (msg) => console.log('[discord]', msg));
   registerDisplayMedia();
   createSplash();
 
@@ -115,6 +119,39 @@ async function start() {
 function lockDown(win) {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+// Janela separada com a imagem de uma pessoa (pra capturar no OBS). A página abre com
+// window.open('about:blank', 'sp-pop-N') e monta o conteúdo ela mesma; qualquer outro window.open
+// continua bloqueado. Sem "parent": assim ela não some quando a principal é minimizada.
+const popOuts = new Set();
+function allowPopOuts(win) {
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url !== 'about:blank' || !/^sp-pop-\d+$/.test(frameName || '')) return { action: 'deny' };
+    // Testes: TAV_POP_AT=x,y abre a janela fora da tela (sem atrapalhar quem está usando o PC).
+    const at = /^(-?\d+),(-?\d+)$/.exec(process.env.TAV_POP_AT || '');
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        width: 960,
+        height: 540,
+        useContentSize: true,
+        minWidth: 320,
+        minHeight: 180,
+        ...(at ? { x: Number(at[1]), y: Number(at[2]) } : {}),
+        title: 'ScreenPLAY',
+        backgroundColor: '#000000',
+        autoHideMenuBar: true,
+        icon: ICON,
+        webPreferences: { backgroundThrottling: false },
+      },
+    };
+  });
+  win.webContents.on('did-create-window', (child) => {
+    lockDown(child);
+    popOuts.add(child);
+    child.on('closed', () => popOuts.delete(child));
+  });
 }
 
 function createSplash() {
@@ -169,6 +206,7 @@ function createMain() {
     },
   });
   lockDown(mainWin);
+  allowPopOuts(mainWin);
   mainWin.webContents.on('did-finish-load', notifyUpdateReady);
   mainWin.once('ready-to-show', () => {
     if (launchedMinimized) mainWin.minimize();   // aparece só na barra de tarefas
@@ -189,6 +227,7 @@ function createMain() {
   mainWin.on('closed', () => {
     mainWin = null;
     stopAppAudio();
+    for (const w of popOuts) if (!w.isDestroyed()) w.destroy();   // sem a principal, o app fecha de vez
   });
   mainWin.loadFile(path.join(__dirname, 'index.html'));
 }

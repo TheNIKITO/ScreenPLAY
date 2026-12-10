@@ -31,6 +31,8 @@ const ICON = {
   fs:     '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
   close:  '<path d="M18 6 6 18M6 6l12 12"/>',
   screen: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  cam:    '<path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
+  popout: '<path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   file:   '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   hash:   '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
@@ -77,7 +79,8 @@ const S = {
   view: new Map(),        // id -> { name, sharing, seq, audio, order }
   viewReady: false,
   localStream: null, seq: 0, quality: QUALITY['1080-30'],
-  audioMode: 'none',      // 'system' (PC sem Discord) | 'app' (só a janela) | 'loopback' (PC inteiro) | 'none'
+  cam: false,             // o que estou transmitindo é a câmera (e não a tela)
+  audioMode: 'none',      // 'system' (PC sem Discord) | 'app' (só a janela) | 'loopback' (PC inteiro) | 'mic' | 'none'
   wanted: new Set(),      // quem pediu para assistir minha transmissão atual
   watchers: new Set(),    // quem já está vendo de fato (conexão aberta)
   watching: new Map(),    // id -> seq das transmissões que EU escolhi assistir
@@ -466,7 +469,8 @@ function roomAccept(room, conn) {
         if (order > 0) room.order = Math.max(room.order, order);
         else order = ++room.order;
         room.roster.set(pid, {
-          name: cleanName(who.name), uid: who.uid, sharing: !!msg.sharing, seq: Number(msg.seq) || 0, audio: !!msg.audio, order,
+          name: cleanName(who.name), uid: who.uid, sharing: !!msg.sharing, seq: Number(msg.seq) || 0, audio: !!msg.audio,
+          cam: !!msg.cam, order,
         });
         roomBroadcast(room);
       });
@@ -476,6 +480,7 @@ function roomAccept(room, conn) {
       p.sharing = !!msg.sharing;
       p.seq = Number(msg.seq) || 0;
       p.audio = !!msg.audio;
+      p.cam = !!msg.cam;
       roomBroadcast(room);
       // Trocou o nick: vale o que está na credencial nova (e só se for a mesma conta).
       if (typeof msg.token === 'string') {
@@ -577,7 +582,7 @@ function attachRoom(conn) {
     if (S.roomConn !== conn || !conn.open) return;
     conn.send({
       t: 'hello', token, name: S.myName, order: me && me.order ? me.order : undefined,
-      sharing: !!S.localStream, seq: S.seq, audio: hasAudio(),
+      sharing: !!S.localStream, seq: S.seq, audio: hasAudio(), cam: !!S.localStream && S.cam,
     });
   });
   if (S.entered) setNet('Conectado', 'ok');
@@ -599,7 +604,7 @@ const relay = (to, msg) => sendRoom({ t: 'relay', to, msg });
 const cast = (msg) => sendRoom({ t: 'cast', msg });
 // withIdentity: manda junto a credencial (depois de trocar o nick, pra sala atualizar o nome).
 function sendState(withIdentity) {
-  const state = { t: 'state', sharing: !!S.localStream, seq: S.seq, audio: hasAudio() };
+  const state = { t: 'state', sharing: !!S.localStream, seq: S.seq, audio: hasAudio(), cam: !!S.localStream && S.cam };
   if (!withIdentity) return sendRoom(state);
   window.SPAuth.idToken().catch(() => '').then((token) => sendRoom({ ...state, token }));
   return true;
@@ -821,7 +826,7 @@ function applyRoster(list, owner, merge) {
     if (!p || typeof p.id !== 'string') continue;
     next.set(p.id, {
       name: cleanName(p.name), uid: typeof p.uid === 'string' ? p.uid : '', sharing: !!p.sharing, seq: Number(p.seq) || 0,
-      audio: !!p.audio, order: Number(p.order) || 0,
+      audio: !!p.audio, cam: !!p.cam, order: Number(p.order) || 0,
     });
   }
   // Durante a troca de dono a lista ainda está chegando: mantém quem já estava (menos quem saiu).
@@ -835,7 +840,7 @@ function applyRoster(list, owner, merge) {
       if (id === S.myId) continue;
       const old = S.view.get(id);
       if (!old) { toast(`${p.name} entrou na sala`); sounds.add('join'); }
-      if (old && p.sharing && !old.sharing) { toast(`${p.name} começou a transmitir`); sounds.add('live'); }
+      if (old && p.sharing && !old.sharing) { toast(p.cam ? `${p.name} ligou a câmera` : `${p.name} começou a transmitir`); sounds.add('live'); }
       if (old && !p.sharing && old.sharing) { toast(`${p.name} parou de transmitir`); sounds.add('liveEnd'); }
     }
     for (const [id, p] of S.view) {
@@ -863,6 +868,7 @@ function applyRoster(list, owner, merge) {
     if (!p || !p.sharing || p.seq > seq) S.watching.delete(id);
   }
   syncCalls();
+  popsFollow();
   renderPeople();
   renderShareUI();
   renderStage();
@@ -895,14 +901,17 @@ function renderShareUI() {
       system: 'som do PC (sem Discord)',
       app: 'som só deste app',
       loopback: 'som do PC inteiro',
+      mic: 'com microfone',
     }[S.audioMode] || 'sem som';
     const enc = {
       gpu: ` · ${S.encoderCodec || 'H.264'} na placa${S.hw.gpu ? ' ' + S.hw.gpu : ' de vídeo'}`,
       cpu: ` · ${S.encoderCodec || 'VP8'} no processador${S.hw.cpu ? ' ' + S.hw.cpu : ''}`,
     }[S.encoderUsed] || '';
-    hint.textContent = `● Ao vivo · ${n} assistindo`;
-    hint.title = `Ao vivo · ${n} ${n === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} · ${som}${enc}`;
+    const what = S.cam ? 'Câmera ao vivo' : 'Ao vivo';
+    hint.textContent = `● ${what} · ${n} assistindo`;
+    hint.title = `${what} · ${n} ${n === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} · ${som}${enc}`;
   }
+  $('selfBox').classList.toggle('cam', sharing && S.cam);
   renderVoice();
   updateAwake();
   updatePresence();
@@ -949,13 +958,13 @@ function makeCard(id, p) {
   el.className = 'tile card-stream';
   el.innerHTML = `
     <div class="cs">
-      ${svg(ICON.screen, 46)}
+      ${svg(p.cam ? ICON.cam : ICON.screen, 46)}
       <div class="cs-name"></div>
       <div class="cs-meta"><span class="pill live">AO VIVO</span><span class="cs-aud"></span></div>
       <button class="btn primary" type="button"></button>
     </div>`;
   el.querySelector('.cs-name').textContent = p.name;
-  el.querySelector('.cs-aud').textContent = p.audio ? 'com som' : 'sem som';
+  el.querySelector('.cs-aud').textContent = (p.cam ? 'câmera · ' : '') + (p.audio ? 'com som' : 'sem som');
   const btn = el.querySelector('button');
   btn.textContent = pending ? 'Conectando…' : 'Assistir';
   btn.disabled = pending;
@@ -985,6 +994,7 @@ function watch(id) {
 }
 
 function unwatch(id) {
+  closePop(popKey(id));   // parou de assistir de propósito: a janela separada fecha junto
   S.watching.delete(id);
   relay(id, { t: 'watch', on: false });
   removeTile(id);
@@ -1055,13 +1065,26 @@ function closePicker(value) {
   if (!picker) return;
   const { resolve } = picker;
   picker = null;
+  camStop();
   $('picker').classList.add('hidden');
   document.removeEventListener('keydown', onPickerKey);
   resolve(value);
 }
+// "Transmitir": a tela/janela marcada, ou a câmera que já está aberta na prévia (vai direto pra
+// transmissão, sem fechar e abrir de novo).
+function pickConfirm() {
+  if (!picker) return;
+  store('tav-pick-kind', picker.kind);
+  if (picker.kind !== 'camera') { if (picker.chosen) closePicker(picker.chosen); return; }
+  if (!CAM.stream) return;
+  const choice = { cam: CAM.stream, mic: $('micSel').value };
+  CAM.stream = null;
+  $('camPreview').srcObject = null;
+  closePicker(choice);
+}
 function onPickerKey(e) {
   if (e.key === 'Escape') closePicker(null);
-  else if (e.key === 'Enter' && picker && picker.chosen) closePicker(picker.chosen);
+  else if (e.key === 'Enter' && picker && e.target.tagName !== 'SELECT') pickConfirm();
 }
 
 function renderPicker() {
@@ -1070,6 +1093,10 @@ function renderPicker() {
   for (const t of document.querySelectorAll('#picker .tab')) {
     t.classList.toggle('active', t.dataset.kind === picker.kind);
   }
+  const isCam = picker.kind === 'camera';
+  grid.classList.toggle('hidden', isCam);
+  $('camPick').classList.toggle('hidden', !isCam);
+  if (isCam) { renderCamPick(); return; }
   const list = picker.sources.filter((s) => (picker.kind === 'screen') === s.isScreen);
   if (!list.length) {
     const empty = document.createElement('div');
@@ -1123,12 +1150,15 @@ function defaultScreen(sources) {
   return main ? main.id : null;
 }
 
+// Resolve com o id da tela/janela, com { cam, mic } (câmera) ou null (cancelou).
 function pickSource() {
   if (picker) closePicker(null);
   return new Promise((resolve) => {
-    picker = { resolve, kind: 'screen', chosen: null, sources: [] };
+    const last = store('tav-pick-kind');
+    picker = { resolve, kind: ['window', 'camera'].includes(last) ? last : 'screen', chosen: null, sources: [] };
     $('picker').classList.remove('hidden');
     document.addEventListener('keydown', onPickerKey);
+    if (picker.kind === 'camera') camOpen(store('tav-cam') || '');
     renderPicker();
 
     const mine = picker;
@@ -1138,7 +1168,7 @@ function pickSource() {
       mine.sources = sources
         .filter((s) => s.isScreen || s.name !== document.title)   // não lista o próprio app
         .map((s) => ({ ...s, label: s.isScreen ? screenLabel(s, screens) : s.name }));
-      mine.chosen = defaultScreen(mine.sources);
+      if (mine.kind === 'screen') mine.chosen = defaultScreen(mine.sources);
       renderPicker();
     }).catch((err) => {
       if (picker !== mine) return;
@@ -1148,17 +1178,137 @@ function pickSource() {
   });
 }
 
-$('pickGo').onclick = () => picker && closePicker(picker.chosen);
+$('pickGo').onclick = pickConfirm;
 $('pickCancel').onclick = () => closePicker(null);
 $('pickClose').onclick = () => closePicker(null);
 for (const t of document.querySelectorAll('#picker .tab')) {
   t.onclick = () => {
-    if (!picker) return;
+    if (!picker || picker.kind === t.dataset.kind) return;
     picker.kind = t.dataset.kind;
     picker.chosen = picker.kind === 'screen' ? defaultScreen(picker.sources) : null;
+    if (picker.kind === 'camera') camOpen(store('tav-cam') || '');
+    else camStop();
     renderPicker();
   };
 }
+
+// ---------------- câmera (aba "Câmera" do seletor) ----------------
+// A prévia já é a câmera de verdade, na qualidade escolhida em Configurações → Transmissão. Ao
+// clicar em Transmitir ela segue aberta direto pra transmissão.
+const CAM = { stream: null, token: 0, err: '', cams: [], mics: [] };
+
+function camStop() {
+  CAM.token += 1;
+  if (CAM.stream) CAM.stream.getTracks().forEach((t) => t.stop());
+  CAM.stream = null;
+  CAM.err = '';
+  const v = $('camPreview');
+  if (v) v.srcObject = null;
+}
+
+async function camOpen(deviceId, retried) {
+  camStop();
+  const my = CAM.token;
+  renderCamPick();
+  const q = QUALITY[sharePrefs().quality];
+  const video = { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: q.fps } };
+  if (deviceId) video.deviceId = { exact: deviceId };
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  } catch (err) {
+    if (my !== CAM.token) return;
+    // A câmera salva sumiu (desligada da USB etc.): tenta a padrão do Windows.
+    if (deviceId && !retried && (err.name === 'NotFoundError' || err.name === 'OverconstrainedError')) {
+      return camOpen('', true);
+    }
+    CAM.err = camError(err);
+    console.warn('[câmera]', err && err.name, err && err.message);
+  }
+  if (my !== CAM.token || !picker || picker.kind !== 'camera') {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  CAM.stream = stream;
+  if (stream) {
+    $('camPreview').srcObject = stream;
+    const track = stream.getVideoTracks()[0];
+    track.addEventListener('ended', () => {
+      if (CAM.stream !== stream) return;
+      CAM.stream = null;
+      CAM.err = 'A câmera foi desligada.';
+      renderCamPick();
+    });
+  }
+  await camDevices();
+  if (my === CAM.token) renderCamPick();
+}
+
+function camError(err) {
+  const n = err && err.name;
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') {
+    return 'Nenhuma câmera encontrada. Confira se ela está ligada no PC.';
+  }
+  if (n === 'NotReadableError' || n === 'AbortError' || n === 'TrackStartError') {
+    return 'A câmera está sendo usada por outro programa (o OBS, por exemplo). No OBS, ligue a “Câmera virtual” ' +
+      'e escolha “OBS Virtual Camera” na lista ao lado — ou feche o programa que está com a câmera.';
+  }
+  if (n === 'NotAllowedError') {
+    return 'O Windows não deixou usar a câmera. Em Configurações do Windows → Privacidade e segurança → Câmera, ' +
+      'ligue “Permitir que aplicativos da área de trabalho acessem a câmera”.';
+  }
+  return 'Não consegui abrir a câmera' + (err && err.message ? `: ${err.message}` : '.');
+}
+
+// Lista câmeras e microfones (os nomes só aparecem depois que a câmera abre uma vez).
+async function camDevices() {
+  let all = [];
+  try { all = await navigator.mediaDevices.enumerateDevices(); } catch { all = []; }
+  CAM.cams = all.filter((d) => d.kind === 'videoinput');
+  CAM.mics = all.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'communications');
+}
+
+function renderCamPick() {
+  if (!picker || picker.kind !== 'camera') return;
+  const track = CAM.stream && CAM.stream.getVideoTracks()[0];
+  const now = track ? track.getSettings() : {};
+
+  const camSel = $('camSel');
+  camSel.textContent = '';
+  CAM.cams.forEach((d, i) => camSel.add(new Option(d.label || `Câmera ${i + 1}`, d.deviceId)));
+  if (!CAM.cams.length) camSel.add(new Option(CAM.err || !track ? 'Nenhuma câmera' : 'Câmera', ''));
+  if (now.deviceId) camSel.value = now.deviceId;
+  else if (store('tav-cam') && CAM.cams.some((d) => d.deviceId === store('tav-cam'))) camSel.value = store('tav-cam');
+  camSel.disabled = !CAM.cams.length;
+
+  const micSel = $('micSel');
+  const micWas = store('tav-mic') || '';
+  micSel.textContent = '';
+  micSel.add(new Option('Sem microfone (falo pelo Discord)', ''));
+  CAM.mics.forEach((d, i) => {
+    const label = d.deviceId === 'default' ? 'Microfone padrão do Windows' : (d.label || `Microfone ${i + 1}`);
+    micSel.add(new Option(label, d.deviceId));
+  });
+  micSel.value = CAM.mics.some((d) => d.deviceId === micWas) ? micWas : '';
+
+  const msg = $('camMsg');
+  msg.textContent = CAM.err || (track ? '' : 'Abrindo a câmera…');
+  msg.classList.toggle('hidden', !!track && !CAM.err);
+  $('pickGo').disabled = !track;
+  const size = now.width ? `${now.width}×${now.height}${now.frameRate ? ` · ${Math.round(now.frameRate)} fps` : ''}` : '';
+  $('pickNote').textContent = track
+    ? `Câmera${size ? ' ' + size : ''} · ${micSel.value ? 'com microfone' : 'sem microfone'}`
+    : '';
+}
+
+$('camSel').onchange = () => {
+  store('tav-cam', $('camSel').value);
+  camOpen($('camSel').value);
+};
+$('micSel').onchange = () => {
+  store('tav-mic', $('micSel').value);
+  renderCamPick();
+};
 
 // ---------------- som app por app (app de Windows) ----------------
 // O ScreenPLAYAudio.exe manda o som já sem o Discord (ou só o da janela escolhida);
@@ -1225,7 +1375,9 @@ async function startShare() {
   let options;
   let appAudio = null;
   if (IS_APP) {
-    const sourceId = await pickSource();
+    const choice = await pickSource();
+    if (choice && typeof choice === 'object') return startCamera(choice, prefs);
+    const sourceId = choice;
     if (!sourceId || !S.peer) return;
     // Primeiro tenta o som separado por app; se o Windows não deixar, usa o som do PC inteiro.
     if (withAudio) appAudio = await AppAudio.start(sourceId);
@@ -1270,13 +1422,41 @@ async function startShare() {
     toast('Este Windows não deixa separar o som do Discord — transmitindo o som do PC inteiro.', 'warn', 8000);
   }
   S.audioMode = appAudio ? appAudio.mode : (stream.getAudioTracks().length ? 'loopback' : 'none');
+  beginShare(stream, q, prefs, false);
+}
+
+// Câmera (+ microfone, se escolheu um). A imagem já vem aberta da prévia do seletor.
+async function startCamera({ cam, mic }, prefs) {
+  const q = QUALITY[prefs.quality];
+  const stream = new MediaStream(cam.getVideoTracks());
+  let micFailed = false;
+  if (mic && S.peer && !S.localStream) {
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (mic !== 'default') audio.deviceId = { exact: mic };
+    try {
+      const a = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+      for (const t of a.getAudioTracks()) stream.addTrack(t);
+    } catch (err) {
+      micFailed = true;
+      console.warn('[microfone]', err && err.name, err && err.message);
+    }
+  }
+  if (!S.peer || S.localStream) { stream.getTracks().forEach((t) => t.stop()); return; }
+  if (micFailed) toast('Não consegui abrir o microfone — transmitindo a câmera sem som.', 'warn', 7000);
+  S.audioMode = stream.getAudioTracks().length ? 'mic' : 'none';
+  beginShare(stream, q, prefs, true);
+}
+
+function beginShare(stream, q, prefs, cam) {
   const track = stream.getVideoTracks()[0];
   if (track) {
-    try { track.contentHint = q.hint; } catch {}
-    track.addEventListener('ended', () => stopShare());   // a janela transmitida foi fechada etc.
+    // Tela: segura a resolução. Câmera: deixa o navegador equilibrar (gente se mexendo).
+    if (!cam) { try { track.contentHint = q.hint; } catch {} }
+    track.addEventListener('ended', () => { if (S.localStream === stream) stopShare(); });   // janela fechada, câmera desligada…
   }
 
   S.localStream = stream;
+  S.cam = cam;
   S.quality = q;
   S.encoder = prefs.encoder;
   S.encoderUsed = null;
@@ -1298,6 +1478,7 @@ function stopShare(silent) {
   S.localStream = null;
   stream.getTracks().forEach((t) => t.stop());
   AppAudio.stop();
+  S.cam = false;
   S.audioMode = 'none';
   S.encoderUsed = null;
   S.encoderCodec = '';
@@ -1451,6 +1632,7 @@ function makeTile(id, seq, call) {
         <button class="ib mute" type="button" title="Silenciar">${svg(ICON.vol)}</button>
         <input class="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
       </div>
+      <button class="ib pop" type="button" title="Abrir numa janela separada (pra capturar no OBS)">${svg(ICON.popout)}</button>
       <button class="ib fs" type="button" title="Tela cheia (ou clique duas vezes)">${svg(ICON.fs)}</button>
       <button class="ib stopw" type="button" title="Parar de assistir">${svg(ICON.close)}</button>
     </div>`;
@@ -1498,6 +1680,7 @@ function makeTile(id, seq, call) {
     else el.requestFullscreen().catch(() => {});
   };
   el.querySelector('.fs').onclick = toggleFs;
+  el.querySelector('.pop').onclick = () => popOut(id);
   el.querySelector('.stopw').onclick = () => unwatch(id);
   video.ondblclick = toggleFs;
   // Clicar numa tela pequena (embaixo) traz ela pro destaque.
@@ -1547,6 +1730,7 @@ function attachStream(tile, stream) {
     tile.syncAudioUI();
   });
   tile.syncAudioUI();
+  popsFollow();
 }
 
 function removeTile(id) {
@@ -1558,6 +1742,115 @@ function removeTile(id) {
   tile.video.srcObject = null;
   tile.el.remove();
   renderStage();
+  popsFollow();
+  // A conexão caiu mas a pessoa continua transmitindo: se tem janela separada aberta, reconecta.
+  setTimeout(popsFollow, 2500);
+}
+
+// ---------------- janela separada (pra capturar no OBS) ----------------
+// Uma janela limpa, só com a imagem de uma pessoa (sem botões nem textos), que o OBS pega com
+// "Captura de janela". Ela fica ligada à PESSOA (conta), não à transmissão: se a pessoa parar e
+// voltar, sair e entrar de novo na sala, ou a conexão cair, a imagem volta sozinha na mesma
+// janela — o OBS não perde a captura. Sem som (o som continua saindo pela janela principal).
+const POPS = new Map();   // chave da pessoa -> { key, id, win, title }
+let popSeq = 0;
+function popKey(id) {
+  const p = S.view.get(id);
+  return p && p.uid ? 'u:' + p.uid : 'p:' + id;
+}
+function popVideo(pop) {
+  try { return pop.win.closed ? null : pop.win.document.getElementById('v'); } catch { return null; }
+}
+// Monta a página da janela (de novo, se o Electron trocou o documento em branco por outro).
+function popBuild(pop) {
+  let doc;
+  try { doc = pop.win.document; } catch { return null; }
+  if (!doc || !doc.body) return null;
+  let video = doc.getElementById('v');
+  if (video) return video;
+  doc.title = pop.title;
+  doc.documentElement.style.cssText = 'height:100%;background:#000';
+  doc.body.style.cssText = 'margin:0;height:100%;background:#000;overflow:hidden';
+  video = doc.createElement('video');
+  video.id = 'v';
+  video.autoplay = true;
+  video.muted = true;
+  video.playsInline = true;
+  video.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;background:#000';
+  doc.body.appendChild(video);
+  // O cursor some com o mouse parado (pra não aparecer na live). Duplo clique = tela cheia.
+  let idle = null;
+  const wake = () => {
+    doc.body.style.cursor = '';
+    clearTimeout(idle);
+    idle = setTimeout(() => { doc.body.style.cursor = 'none'; }, 1500);
+  };
+  doc.addEventListener('mousemove', wake);
+  wake();
+  video.addEventListener('dblclick', () => {
+    if (doc.fullscreenElement) doc.exitFullscreen().catch(() => {});
+    else doc.documentElement.requestFullscreen().catch(() => {});
+  });
+  pop.win.addEventListener('pagehide', () => setTimeout(() => {
+    if (POPS.get(pop.key) === pop && pop.win.closed) POPS.delete(pop.key);
+  }, 0));
+  return video;
+}
+function popOut(id) {
+  if (!IS_APP) return;
+  const key = popKey(id);
+  const old = POPS.get(key);
+  if (old && !old.win.closed) {
+    old.id = id;
+    feedPop(old);
+    old.win.focus();
+    return;
+  }
+  const title = `ScreenPLAY - ${nameOf(id)}`;
+  const win = window.open('about:blank', 'sp-pop-' + (++popSeq));
+  if (!win) { toast('Não consegui abrir a janela separada.', 'err'); return; }
+  const pop = { key, id, win, title };
+  POPS.set(key, pop);
+  popBuild(pop);
+  win.addEventListener('load', () => { popBuild(pop); feedPop(pop); });
+  setTimeout(() => { popBuild(pop); feedPop(pop); }, 400);
+  feedPop(pop);
+  if (!store('tav-pop-tip')) {
+    store('tav-pop-tip', '1');
+    toast('No OBS: Fonte → “Captura de janela” → escolha esta janela. Ela pode ficar atrás das outras, ' +
+      'só não minimize.', 'ok', 12000);
+  }
+}
+// Põe na janela a imagem que estou recebendo dessa pessoa agora (ou deixa preta se não tem).
+function feedPop(pop) {
+  const video = popVideo(pop) || popBuild(pop);
+  if (!video) return;
+  const tile = S.tiles.get(pop.id);
+  const stream = (tile && tile.video.srcObject) || null;
+  if (video.srcObject !== stream) {
+    video.srcObject = stream;
+    if (stream) video.play().catch(() => {});
+  }
+}
+// Depois de qualquer mudança na sala: acha a pessoa de cada janela (pode ter voltado com outro id)
+// e, se ela está transmitindo e eu não estou assistindo, volta a assistir sozinho.
+function popsFollow() {
+  for (const pop of [...POPS.values()]) {
+    if (pop.win.closed) { POPS.delete(pop.key); continue; }
+    const id = [...S.view.keys()].find((pid) => pid !== S.myId && popKey(pid) === pop.key);
+    if (id) pop.id = id;
+    const p = id && S.view.get(id);
+    if (p && p.sharing && S.entered && !S.leaving && !S.tiles.has(id) && !S.watching.has(id)) watch(id);
+    feedPop(pop);
+  }
+}
+function closePop(key) {
+  const pop = POPS.get(key);
+  POPS.delete(key);
+  if (pop && !pop.win.closed) { try { pop.win.close(); } catch {} }
+}
+function closeAllPops() {
+  for (const key of [...POPS.keys()]) closePop(key);
 }
 
 // O codificador só vale depois de "Aplicar" (assim fica claro que mudou).
@@ -4148,6 +4441,7 @@ function renderMembersSoon() {
 // Fechando a janela: sai da sala, avisa que ficou offline e libera o fechamento.
 if (IS_APP && window.tav.onClosing) {
   window.tav.onClosing(async () => {
+    closeAllPops();
     const inRoom = !!(S.peer || S.group);
     if (inRoom) leaveRoom();
     await Promise.all([goOffline(1200), sleep(inRoom ? 500 : 0)]);   // o "saí" da sala precisa de um instante
@@ -4260,6 +4554,7 @@ async function startAccount() {
 
 async function logout() {
   closeSettings();
+  closeAllPops();
   if (S.peer || S.group) leaveRoom();
   await goOffline();
   stopGroups();
