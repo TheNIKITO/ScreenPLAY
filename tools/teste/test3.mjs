@@ -29,8 +29,10 @@ const SENT = `(async () => { const out = []; for (const s of OBS.sessions.values
 
 let A, B, edge;
 try {
-  A = await launch({ profile: 'ca', port: 9311, uid: 'ua', nick: 'Ana', room: ROOM });
-  B = await launch({ profile: 'cb', port: 9312, uid: 'ub', nick: 'Bia', room: ROOM });
+  [A, B] = await Promise.all([
+    launch({ profile: 'ca', port: 9311, uid: 'ua', nick: 'Ana', room: ROOM }),
+    launch({ profile: 'cb', port: 9312, uid: 'ub', nick: 'Bia', room: ROOM }),
+  ]);
   const a = A.page, b = B.page;
   const edgeDir = path.join(os.tmpdir(), 'screenplay-teste-edge');
   edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${EDGE_PORT}`, `--user-data-dir=${edgeDir}`,
@@ -75,8 +77,8 @@ try {
   await a.until('CAM.stream', 15000, 'prévia 0');
   await a.eval(`$('micSel').value = [...$('micSel').options].map((o) => o.value).find((v) => v && v !== 'default'); $('pickGo').click(); true`);
   await a.until('S.localStream && S.cam', 10000, 'Ana na câmera');
-  await obsEu.until(`document.getElementById('v').videoWidth > 0`, 15000, 'OBS recebeu a câmera da Ana');
   await obsEu.send('Page.bringToFront');   // no Edge invisível só a aba da frente desenha (no OBS cada fonte é visível)
+  await obsEu.until(`document.getElementById('v').videoWidth > 0`, 15000, 'OBS recebeu a câmera da Ana');
   const eu = await obsEu.eval(FRAMES);
   ok('/eu: a sua câmera chega no OBS com o app minimizado', eu.n >= 25 && eu.w === 1920 && eu.on, `${eu.n} quadros em 2 s, ${eu.w}x${eu.h}`);
   ok('/eu: só imagem (o seu microfone o OBS já pega direto)', eu.kinds === 'video', eu.kinds);
@@ -86,8 +88,8 @@ try {
   // ---- câmera da Ana no OBS da Bia: o link já estava aberto, a Bia nem clicou em Assistir ----
   await b.until(`S.tiles.size === 1`, 30000, 'Bia começou a assistir sozinha por causa do link');
   ok('link do amigo aberto no OBS: começa a assistir sozinho', true);
-  await obsBia.until(`document.getElementById('v').videoWidth > 0`, 20000, 'OBS da Bia recebeu a Ana');
   await obsBia.send('Page.bringToFront');
+  await obsBia.until(`document.getElementById('v').videoWidth > 0`, 20000, 'OBS da Bia recebeu a Ana');
   const amigo = await obsBia.eval(FRAMES);
   ok('/u/<amigo>: a câmera do amigo chega no OBS', amigo.n >= 25 && amigo.w === 1920, `${amigo.n} quadros, ${amigo.w}x${amigo.h}`);
   ok('/u/<amigo>: com o som dele', amigo.kinds === 'audio,video', amigo.kinds);
@@ -102,7 +104,9 @@ try {
   await a.eval(`startShare(); true`);
   await a.until('CAM.stream', 15000, 'prévia 2');
   await a.eval(`$('pickGo').click(); true`);
+  await obsEu.send('Page.bringToFront');
   await obsEu.until(`document.getElementById('v').videoWidth > 0 && !document.getElementById('v').classList.contains('off')`, 15000, 'OBS da Ana voltou');
+  await obsBia.send('Page.bringToFront');
   await obsBia.until(`document.getElementById('v').videoWidth > 0 && !document.getElementById('v').classList.contains('off')`, 30000, 'OBS da Bia voltou');
   ok('Ana voltou: as duas fontes voltam sozinhas', true);
 
@@ -115,6 +119,7 @@ try {
   // ---- navegador sem H.264: cai pro VP8 ----
   const obsVp8 = await edgeTab(linkA + '&teste=vp8');
   await obsVp8.until(`document.getElementById('v').videoWidth > 0`, 15000, 'OBS sem H.264 recebeu');
+  await sleep(2000);   // o VP8 (sem placa de vídeo) demora um pouco pra pegar o ritmo
   const v8 = await obsVp8.eval(FRAMES);
   const sent = await a.eval(SENT);
   ok('navegador sem H.264 também funciona (VP8)', v8.n >= 25 && /VP8/.test(sent), `${v8.n} quadros · ${sent}`);
@@ -122,8 +127,8 @@ try {
 
   // ---- fechar o OBS (aba) limpa a conexão ----
   await fetch(`http://127.0.0.1:${EDGE_PORT}/json/close/${(await (await fetch(`http://127.0.0.1:${EDGE_PORT}/json/list`)).json()).find((t) => t.url.includes('teste=vp8'))?.id}`).catch(() => {});
-  await sleep(1500);
-  ok('fechar a fonte no OBS desliga a conexão', await a.eval('OBS.sessions.size === 1'), await a.eval('OBS.sessions.size'));
+  await a.until('OBS.sessions.size === 1', 8000, 'fechar a fonte no OBS desliga a conexão');
+  ok('fechar a fonte no OBS desliga a conexão', true);
 
   const errs = [A, B].flatMap((x) => x.page.events.filter((e) => e.method === 'Runtime.exceptionThrown').map((e) => e.params.exceptionDetails.text));
   ok('nenhum erro de JavaScript', errs.length === 0, errs.slice(0, 3).join(' / '));

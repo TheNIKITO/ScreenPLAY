@@ -5,12 +5,13 @@
 <title>ScreenPLAY · OBS</title>
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-  video { width: 100vw; height: 100vh; object-fit: contain; display: block; background: transparent; }
+  #w { width: 100vw; height: 100vh; display: grid; place-content: center; grid-template-columns: 100%; grid-auto-rows: 100%; }
+  video { width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; display: block; background: transparent; }
   video.off { visibility: hidden; }
 </style>
 </head>
 <body>
-<video id="v" class="off" autoplay playsinline></video>
+<div id="w"><video id="v" class="off" autoplay playsinline></video></div>
 <script>
 // Página da "Fonte de navegador" do OBS. Recebe do ScreenPLAY (no mesmo PC) só uma imagem: a sua
 // câmera (/eu) ou a de um amigo (/u/<conta>), por WebRTC local. Sem imagem = fundo transparente.
@@ -21,6 +22,21 @@
   const key = q.get('k') || '';
   const sid = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const video = document.getElementById('v');
+  const wall = document.getElementById('w');
+  // Amigo com dois ou mais monitores: ficam juntos, do jeito que a imagem sai maior.
+  function fit() {
+    const vids = [...wall.querySelectorAll('video')];
+    if (vids.length < 2) { wall.style.gridTemplateColumns = '100%'; wall.style.gridAutoRows = '100%'; return; }
+    const ar = vids.reduce((n, v) => n + (v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 16 / 9), 0) / vids.length;
+    let best = null;
+    for (let cols = vids.length; cols >= 1; cols--) {
+      const cw = Math.min(innerWidth / cols, (innerHeight / Math.ceil(vids.length / cols)) * ar);
+      if (!best || cw > best.cw * 1.01) best = { cols, cw };
+    }
+    wall.style.gridTemplateColumns = `repeat(${best.cols}, ${Math.floor(best.cw)}px)`;
+    wall.style.gridAutoRows = `${Math.floor(best.cw / ar)}px`;
+  }
+  window.addEventListener('resize', fit);
   let pc = null;
   let gen = 0;
 
@@ -34,6 +50,8 @@
     pc = null;
     video.srcObject = null;
     video.classList.add('off');
+    for (const v of [...wall.querySelectorAll('video')].slice(1)) { v.srcObject = null; v.remove(); }
+    fit();
   }
   const gathered = (p) => new Promise((res) => {
     if (p.iceGatheringState === 'complete') return res();
@@ -51,6 +69,16 @@
     pc = p;
     const stream = new MediaStream();
     p.ontrack = (e) => {
+      if (e.track.kind === 'video' && stream.getVideoTracks().length) {   // mais um monitor
+        const v = document.createElement('video');
+        v.autoplay = v.muted = v.playsInline = true;
+        v.srcObject = new MediaStream([e.track]);
+        v.onresize = fit;
+        wall.appendChild(v);
+        v.play().catch(() => {});
+        fit();
+        return;
+      }
       stream.addTrack(e.track);
       video.srcObject = stream;
       video.muted = false;

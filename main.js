@@ -41,10 +41,14 @@ let audioProc = null;        // ScreenPLAYAudio.exe (som app por app, sem o Disc
 
 // Aberto pelo Windows ao ligar o PC com "Abrir minimizado" ligado.
 const launchedMinimized = process.argv.includes('--minimized');
+// TAV_HIDDEN=1 nos testes: a janela existe (e desenha), mas transparente, fora da tela, sem barra de tarefas,
+// sem Alt+Tab e sem nunca pegar o foco nem o mouse — quem está usando o PC não vê nada.
+const HIDDEN = process.env.TAV_HIDDEN === '1';
+const hiddenOpts = HIDDEN ? { x: -24000, y: -24000, opacity: 0, skipTaskbar: true, focusable: false, type: 'toolbar' } : {};
 const RELEASES_URL = 'https://github.com/TheNIKITO/ScreenPLAY/releases';
 
 // Configurações que o lado Windows precisa antes da página abrir (salvas em userData/settings.json).
-let settings = { startMinimized: false, windowBg: '#0a0a0a', obsKey: '' };
+let settings = { startMinimized: false, windowBg: '#0b0c0e', windowFg: '', obsKey: '' };
 function settingsFile() { return path.join(app.getPath('userData'), 'settings.json'); }
 function loadSettings() {
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* primeira vez */ }
@@ -52,7 +56,16 @@ function loadSettings() {
 function saveSettings() {
   try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch (err) { console.warn('[settings]', err.message); }
 }
-const windowBg = () => (/^#[0-9a-f]{6}$/i.test(settings.windowBg) ? settings.windowBg : '#0a0a0a');
+const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+const windowBg = () => (isHex(settings.windowBg) ? settings.windowBg : '#0b0c0e');
+// Os botões minimizar/maximizar/fechar ficam por cima da barra do topo, com as cores do tema.
+// Quem veio de uma versão antiga ainda não tem a cor dos desenhos salva: escolhe pelo fundo.
+function titleBar() {
+  const color = windowBg();
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+  const light = r * 0.299 + g * 0.587 + b * 0.114 > 140;
+  return { color, symbolColor: isHex(settings.windowFg) ? settings.windowFg : light ? '#121418' : '#f3f4f5', height: 45 };
+}
 
 // Iniciar com o Windows: só no app instalado (no modo de desenvolvimento abriria o Electron puro).
 const canAutoStart = () => app.isPackaged;
@@ -65,11 +78,18 @@ function getAppSettings() {
 }
 function setAppSettings(patch) {
   const before = getAppSettings();
+  const old = JSON.stringify(settings);
   if (patch && typeof patch.startMinimized === 'boolean') settings.startMinimized = patch.startMinimized;
-  if (patch && typeof patch.windowBg === 'string' && /^#[0-9a-f]{6}$/i.test(patch.windowBg)) settings.windowBg = patch.windowBg;
-  saveSettings();
+  if (patch && isHex(patch.windowBg)) settings.windowBg = patch.windowBg;
+  if (patch && isHex(patch.windowFg)) settings.windowFg = patch.windowFg;
+  if (JSON.stringify(settings) !== old) {
+    saveSettings();
+    if (mainWin && !mainWin.isDestroyed()) { try { mainWin.setTitleBarOverlay(titleBar()); } catch {} }
+  }
   const openAtLogin = patch && typeof patch.openAtLogin === 'boolean' ? patch.openAtLogin : before.openAtLogin;
-  if (canAutoStart()) {
+  // Só mexe no "iniciar com o Windows" se a mudança for dele (trocar de cor não encosta nisso).
+  const login = patch && (typeof patch.openAtLogin === 'boolean' || typeof patch.startMinimized === 'boolean');
+  if (canAutoStart() && login) {
     // Mesmo nome de registro sempre: trocar "abrir minimizado" só reescreve a linha de comando.
     app.setLoginItemSettings({ openAtLogin, path: process.execPath, args: loginArgs() });
   }
@@ -142,6 +162,7 @@ function allowPopOuts(win) {
         minWidth: 320,
         minHeight: 180,
         ...(at ? { x: Number(at[1]), y: Number(at[2]) } : {}),
+        ...hiddenOpts,
         title: 'ScreenPLAY',
         backgroundColor: '#000000',
         autoHideMenuBar: true,
@@ -175,7 +196,7 @@ function createSplash() {
   });
   lockDown(splash);
   splash.webContents.on('did-finish-load', sendSplash);
-  splash.once('ready-to-show', () => { if (!launchedMinimized) splash.show(); });   // minimizado: sem tela de abertura
+  splash.once('ready-to-show', () => { if (!launchedMinimized && !HIDDEN) splash.show(); });   // minimizado: sem tela de abertura
   splash.on('closed', () => { splash = null; });
   splash.loadFile(path.join(__dirname, 'splash.html'));
 }
@@ -199,6 +220,9 @@ function createMain() {
     backgroundColor: windowBg(),
     icon: ICON,
     autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: titleBar(),
+    ...hiddenOpts,
     webPreferences: {
       preload: PRELOAD,
       contextIsolation: true,
@@ -208,12 +232,14 @@ function createMain() {
       autoplayPolicy: 'no-user-gesture-required',   // sons de aviso e áudio das telas tocam direto
     },
   });
+  if (HIDDEN) mainWin.setIgnoreMouseEvents(true);
   lockDown(mainWin);
   allowPopOuts(mainWin);
   mainWin.webContents.on('did-finish-load', notifyUpdateReady);
   mainWin.webContents.on('did-finish-load', () => { for (const [sid, ses] of obsSessions) toPage({ type: 'open', sid, slot: ses.slot }); });
   mainWin.once('ready-to-show', () => {
-    if (launchedMinimized) mainWin.minimize();   // aparece só na barra de tarefas
+    if (HIDDEN) mainWin.showInactive();
+    else if (launchedMinimized) mainWin.minimize();   // aparece só na barra de tarefas
     else mainWin.show();
     if (splash && !splash.isDestroyed()) splash.close();
   });
@@ -244,7 +270,7 @@ function createMain() {
 const OBS_PORTS = [47830, 47831, 47832, 47833, 47834];
 const obsSessions = new Map();   // sid -> { slot, res }
 let obsPort = 0;
-const OBS_SLOT = /^(eu|u\/[A-Za-z0-9_-]{1,128})$/;
+const OBS_SLOT = /^(eu|u\/[A-Za-z0-9_-]{1,128}(\/[1-8])?)$/;   // /u/<conta>/2 = só o 2º monitor
 
 function obsKey() {
   if (!/^[a-f0-9]{32}$/.test(settings.obsKey || '')) {
@@ -512,7 +538,14 @@ function registerIpc() {
     });
     const displays = screen.getAllDisplays();
     const primaryId = screen.getPrimaryDisplay().id;
-    return sources.map((s) => {
+    // Os monitores saem na ordem em que estão na mesa (esquerda → direita, de cima pra baixo).
+    const at = (s) => (displays.find((x) => String(x.id) === s.display_id) || { bounds: { x: 0, y: 0 } }).bounds;
+    const isScreen = (s) => s.id.startsWith('screen:');
+    const ordered = [
+      ...sources.filter(isScreen).sort((a, b) => at(a).x - at(b).x || at(a).y - at(b).y),
+      ...sources.filter((s) => !isScreen(s)),
+    ];
+    return ordered.map((s) => {
       const d = displays.find((x) => String(x.id) === s.display_id);
       return {
         id: s.id,

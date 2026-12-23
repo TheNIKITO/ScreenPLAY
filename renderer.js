@@ -29,6 +29,8 @@ const ICON = {
   vol:   '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
   mute:   '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/>',
   fs:     '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  split:  '<rect x="2" y="5" width="8.5" height="14" rx="1.5"/><rect x="13.5" y="5" width="8.5" height="14" rx="1.5"/>',
+  join:   '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="m7 9 3 3-3 3M17 9l-3 3 3 3"/>',
   close:  '<path d="M18 6 6 18M6 6l12 12"/>',
   screen: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   cam:    '<path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
@@ -81,6 +83,8 @@ const S = {
   viewReady: false,
   localStream: null, seq: 0, quality: QUALITY['1080-30'],
   cam: false,             // o que estou transmitindo é a câmera (e não a tela)
+  screens: [],            // [{ label }] — um item por monitor que estou transmitindo (vai cada um numa faixa de vídeo)
+  sound: new Map(),       // id -> { seq, muted, vol } das transmissões que assisto (sobrevive a uma reconexão)
   audioMode: 'none',      // 'system' (PC sem Discord) | 'app' (só a janela) | 'loopback' (PC inteiro) | 'mic' | 'none'
   wanted: new Set(),      // quem pediu para assistir minha transmissão atual
   watchers: new Set(),    // quem já está vendo de fato (conexão aberta)
@@ -103,6 +107,7 @@ function randCode(n) {
 const cleanName = (v) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Anônimo';
 const initial = (name) => (Array.from(String(name || '').trim())[0] || '?').toUpperCase();
 const roomId = () => PREFIX + S.code;
+const nScreens = (v) => Math.min(8, Math.max(1, Math.floor(Number(v)) || 1));
 const nameOf = (id) => (S.view.get(id) || {}).name || 'Alguém';
 const hasAudio = () => !!(S.localStream && S.localStream.getAudioTracks().length);
 function colorOf(id) {
@@ -287,6 +292,7 @@ function tuneSdp(sdp, encoder) {
       byCodec[m[2].toUpperCase()].push(m[1]);
     }
   }
+  for (const k of Object.keys(byCodec)) byCodec[k] = [...new Set(byCodec[k])];   // dois monitores = duas seções de vídeo
   const withFmtp = new Set(lines.map((l) => (/^a=fmtp:(\d+) /.exec(l) || [])[1]).filter(Boolean));
   const opus = (/a=rtpmap:(\d+) opus\/48000\/2/i.exec(sdp) || [])[1];
   let preferred = [];
@@ -471,7 +477,7 @@ function roomAccept(room, conn) {
         else order = ++room.order;
         room.roster.set(pid, {
           name: cleanName(who.name), uid: who.uid, sharing: !!msg.sharing, seq: Number(msg.seq) || 0, audio: !!msg.audio,
-          cam: !!msg.cam, order,
+          cam: !!msg.cam, screens: nScreens(msg.screens), order,
         });
         roomBroadcast(room);
       });
@@ -482,6 +488,7 @@ function roomAccept(room, conn) {
       p.seq = Number(msg.seq) || 0;
       p.audio = !!msg.audio;
       p.cam = !!msg.cam;
+      p.screens = nScreens(msg.screens);
       roomBroadcast(room);
       // Trocou o nick: vale o que está na credencial nova (e só se for a mesma conta).
       if (typeof msg.token === 'string') {
@@ -583,7 +590,7 @@ function attachRoom(conn) {
     if (S.roomConn !== conn || !conn.open) return;
     conn.send({
       t: 'hello', token, name: S.myName, order: me && me.order ? me.order : undefined,
-      sharing: !!S.localStream, seq: S.seq, audio: hasAudio(), cam: !!S.localStream && S.cam,
+      sharing: !!S.localStream, seq: S.seq, audio: hasAudio(), cam: !!S.localStream && S.cam, screens: S.screens.length || 1,
     });
   });
   if (S.entered) setNet('Conectado', 'ok');
@@ -605,7 +612,7 @@ const relay = (to, msg) => sendRoom({ t: 'relay', to, msg });
 const cast = (msg) => sendRoom({ t: 'cast', msg });
 // withIdentity: manda junto a credencial (depois de trocar o nick, pra sala atualizar o nome).
 function sendState(withIdentity) {
-  const state = { t: 'state', sharing: !!S.localStream, seq: S.seq, audio: hasAudio(), cam: !!S.localStream && S.cam };
+  const state = { t: 'state', sharing: !!S.localStream, seq: S.seq, audio: hasAudio(), cam: !!S.localStream && S.cam, screens: S.screens.length || 1 };
   if (!withIdentity) return sendRoom(state);
   window.SPAuth.idToken().catch(() => '').then((token) => sendRoom({ ...state, token }));
   return true;
@@ -742,7 +749,7 @@ function leaveRoom(reason, quiet) {
     peer: null, myId: '', code: '', group: null, entered: false, joining: null, room: null, roomConn: null,
     ownerId: '', lostOwner: '', migrating: false, view: new Map(), viewReady: false, outCalls: new Map(),
     tiles: new Map(), seq: 0, wanted: new Set(), watchers: new Set(), watching: new Map(), audioMode: 'none',
-    encoderUsed: null, pings: new Map(), focus: '',
+    encoderUsed: null, pings: new Map(), focus: '', sound: new Map(),
   });
   $('grid').textContent = '';
   $('reactLayer').textContent = '';
@@ -827,7 +834,7 @@ function applyRoster(list, owner, merge) {
     if (!p || typeof p.id !== 'string') continue;
     next.set(p.id, {
       name: cleanName(p.name), uid: typeof p.uid === 'string' ? p.uid : '', sharing: !!p.sharing, seq: Number(p.seq) || 0,
-      audio: !!p.audio, cam: !!p.cam, order: Number(p.order) || 0,
+      audio: !!p.audio, cam: !!p.cam, screens: nScreens(p.screens), order: Number(p.order) || 0,
     });
   }
   // Durante a troca de dono a lista ainda está chegando: mantém quem já estava (menos quem saiu).
@@ -841,7 +848,7 @@ function applyRoster(list, owner, merge) {
       if (id === S.myId) continue;
       const old = S.view.get(id);
       if (!old) { toast(`${p.name} entrou na sala`); sounds.add('join'); }
-      if (old && p.sharing && !old.sharing) { toast(p.cam ? `${p.name} ligou a câmera` : `${p.name} começou a transmitir`); sounds.add('live'); }
+      if (old && p.sharing && !old.sharing) { toast(p.cam ? `${p.name} ligou a câmera` : `${p.name} começou a transmitir${p.screens > 1 ? ` ${p.screens} monitores` : ''}`); sounds.add('live'); }
       if (old && !p.sharing && old.sharing) { toast(`${p.name} parou de transmitir`); sounds.add('liveEnd'); }
     }
     for (const [id, p] of S.view) {
@@ -861,7 +868,7 @@ function applyRoster(list, owner, merge) {
       removeTile(id);
       S.watching.delete(id);
     } else {
-      tile.el.querySelector('.tname').textContent = p.name;
+      dressTile(tile);
     }
   }
   for (const [id, seq] of [...S.watching]) {
@@ -908,7 +915,7 @@ function renderShareUI() {
       gpu: ` · ${S.encoderCodec || 'H.264'} na placa${S.hw.gpu ? ' ' + S.hw.gpu : ' de vídeo'}`,
       cpu: ` · ${S.encoderCodec || 'VP8'} no processador${S.hw.cpu ? ' ' + S.hw.cpu : ''}`,
     }[S.encoderUsed] || '';
-    const what = S.cam ? 'Câmera ao vivo' : 'Ao vivo';
+    const what = S.cam ? 'Câmera ao vivo' : S.screens.length > 1 ? `${S.screens.length} monitores ao vivo` : 'Ao vivo';
     hint.textContent = `● ${what} · ${n} assistindo`;
     hint.title = `${what} · ${n} ${n === 1 ? 'pessoa assistindo' : 'pessoas assistindo'} · ${som}${enc}`;
   }
@@ -919,38 +926,279 @@ function renderShareUI() {
   updatePresence();
 }
 
-// Telas que estou assistindo + um cartão "Assistir" para cada transmissão que ainda não abri.
-// A escolhida fica em destaque (grande, dentro do app) e as outras ficam pequenas embaixo.
-// Tela cheia só pelo botão (ou clicando duas vezes).
+// ---------------- palco ----------------
+// Cada transmissão que assisto (S.tiles) aparece em um ou mais "quadros" (tile.frames): um quadro só
+// com todos os monitores juntos, ou um quadro por monitor quando estão separados.
+// Dois jeitos de arrumar:
+//  - automático: a escolhida grande, as outras pequenas embaixo;
+//  - livre (FREE.on): cada quadro onde e do tamanho que a pessoa quiser.
+function allFrames() {
+  return [...S.tiles.values()].flatMap((t) => t.frames.filter((f) => !f.hidden));
+}
 function renderStage() {
   const grid = $('grid');
   for (const el of [...grid.querySelectorAll('.card-stream')]) el.remove();
   const live = [...S.view].filter(([id, p]) => id !== S.myId && p.sharing && !S.tiles.has(id));
-  for (const [id, p] of live) grid.appendChild(makeCard(id, p));
-  if (!S.tiles.has(S.focus) && !S.watching.has(S.focus)) S.focus = '';
-  const main = S.tiles.has(S.focus) ? S.focus : (S.tiles.size ? [...S.tiles.keys()][0] : '');
-  const spot = !!main;
-  const minis = S.tiles.size - (spot ? 1 : 0) + live.length;
+  live.forEach(([id, p], i) => {
+    const card = makeCard(id, p);
+    card.style.setProperty('--i', i);
+    grid.appendChild(card);
+  });
+  const frames = allFrames();
+  if (!frames.some((f) => f.key === S.focus) && !S.watching.has(S.focus)) S.focus = '';
+  const main = frames.find((f) => f.key === S.focus) || frames[0] || null;
+  const free = FREE.on && frames.length > 0;
+  const spot = !!main && !free;
+  // Monitores separados da mesma pessoa ficam grandes juntos, lado a lado.
+  const big = (f) => !!main && f.tile === main.tile;
+  const minis = frames.filter((f) => !big(f)).length + live.length;
   grid.classList.toggle('spot', spot);
-  grid.style.setProperty('--strip', spot && minis ? '136px' : '0px');
-  for (const [id, t] of S.tiles) {
-    t.el.classList.toggle('main', id === main);
-    t.el.classList.toggle('tmini', spot && id !== main);
+  grid.classList.toggle('free', free);
+  grid.style.setProperty('--strip', spot && minis ? '128px' : '0px');
+  grid.style.setProperty('--n', main ? main.tile.frames.filter((f) => !f.hidden).length : 1);
+  for (const f of frames) {
+    f.el.classList.toggle('main', spot && big(f));
+    f.el.classList.toggle('tmini', spot && !big(f));
+    if (free) placeFrame(f); else clearPlace(f);
   }
-  for (const el of grid.querySelectorAll('.card-stream')) el.classList.toggle('tmini', spot);
-  const n = S.tiles.size + live.length;
+  for (const el of grid.querySelectorAll('.card-stream')) el.classList.toggle('tmini', spot || free);
+  const n = frames.length + live.length;
   $('empty').classList.toggle('hidden', n > 0);
   $('emptyTitle').textContent = S.localStream ? 'Você está transmitindo' : 'Ninguém está transmitindo agora';
   $('emptyText').textContent = S.localStream
     ? 'As reações de quem assiste aparecem aqui. Quando outra pessoa transmitir, ela aparece aqui também.'
-    : 'Quando alguém da sala transmitir, a tela aparece aqui.';
-  grid.classList.toggle('solo', !spot && n === 1);
+    : 'Comece você: escolha um monitor, os dois juntos, uma janela ou a câmera.';
+  $('emptyShare').classList.toggle('hidden', !!S.localStream || !canShare);
+  grid.classList.toggle('solo', !main && n === 1);
+  $('layoutBtn').classList.toggle('hidden', !frames.length);
+  $('layoutBtn').classList.toggle('on', free);
+  $('layoutText').textContent = free ? 'Arrumar sozinho' : 'Tamanho livre';
+  $('layoutBtn').title = free
+    ? 'Volta para o tamanho automático'
+    : 'Arraste as bordas para mudar o tamanho e arraste a imagem para mudar de lugar';
   updateAwake();
   updatePresence();
 }
-function focusTile(id) {
-  if (!S.tiles.has(id) || S.focus === id) return;
-  S.focus = id;
+function focusTile(key) {
+  if (S.focus === key || !allFrames().some((f) => f.key === key)) return;
+  S.focus = key;
+  renderStage();
+}
+
+// ----- tamanho livre -----
+// As posições ficam em % do palco (acompanham a janela) e salvas por pessoa: da próxima vez que ela
+// transmitir, volta pro mesmo lugar.
+const FREE = {
+  on: store('sp-free') === '1',
+  rects: (() => { try { return JSON.parse(store('sp-free-rects') || '{}') || {}; } catch { return {}; } })(),
+  z: 1,
+};
+const MIN_W = 200;
+const MIN_H = 112;
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+const rectKey = (f) => popKey(f.tile.id) + (f.tile.split ? '#' + f.idx[0] : '');
+function saveRects() {
+  const keys = Object.keys(FREE.rects);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete FREE.rects[k];
+  store('sp-free-rects', JSON.stringify(FREE.rects));
+}
+const okRect = (r) => !!r && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(r[k])) && r.w > 0.02 && r.h > 0.02;
+function setRect(f, r) {
+  const key = rectKey(f);
+  delete FREE.rects[key];   // vai pro fim da fila (os mais antigos saem primeiro)
+  FREE.rects[key] = r;
+}
+// Onde um quadro que ainda não tem lugar aparece: no meio, deslocando um pouco a cada novo.
+function newRect(f) {
+  const box = $('grid').getBoundingClientRect();
+  if (!box.width || !box.height) return { x: .1, y: .1, w: .8, h: .8 };
+  const n = allFrames().filter((o) => o !== f && okRect(FREE.rects[rectKey(o)])).length;
+  const w = Math.min(box.width * .66, box.height * .8 * frameAspect(f));
+  const h = w / frameAspect(f);
+  const off = (n % 6) * 28;
+  return {
+    x: clamp((box.width - w) / 2 + off, 0, box.width - w) / box.width, w: w / box.width,
+    y: clamp((box.height - h) / 2 + off, 0, box.height - h) / box.height, h: h / box.height,
+  };
+}
+function placeFrame(f) {
+  if (!okRect(FREE.rects[rectKey(f)])) setRect(f, newRect(f));
+  const r = FREE.rects[rectKey(f)];
+  const st = f.el.style;
+  st.left = r.x * 100 + '%';
+  st.top = r.y * 100 + '%';
+  st.width = r.w * 100 + '%';
+  st.height = r.h * 100 + '%';
+}
+function clearPlace(f) {
+  for (const k of ['left', 'top', 'width', 'height', 'zIndex']) f.el.style[k] = '';
+}
+function setFree(on) {
+  // Ligando: tudo continua exatamente onde está; daí em diante é só arrastar.
+  if (on && !FREE.on) for (const f of allFrames()) keepRect(f);
+  FREE.on = on;
+  store('sp-free', on ? '1' : '0');
+  if (on) saveRects();
+  renderStage();
+}
+function keepRect(f) {
+  const g = $('grid').getBoundingClientRect();
+  const r = f.el.getBoundingClientRect();
+  if (!g.width || !g.height || !r.width) return;
+  // O palco livre ocupa a área toda (o automático pode ser menor que ela quando centraliza).
+  setRect(f, { x: (r.left - g.left) / g.width, y: (r.top - g.top) / g.height, w: r.width / g.width, h: r.height / g.height });
+}
+// Arrastar: `dir` = borda/canto (n, s, e, w, ne…) para redimensionar, ou '' para mover.
+// Encosta na proporção certa quando chega perto (sem faixa preta). Com Shift, trava nela.
+function dragFrame(f, dir, e) {
+  if (e.button !== 0) return;
+  const box = $('grid').getBoundingClientRect();
+  const start = f.el.getBoundingClientRect();
+  const from = { l: start.left - box.left, t: start.top - box.top, r: start.right - box.left, b: start.bottom - box.top };
+  const sx = e.clientX;
+  const sy = e.clientY;
+  let moved = false;
+  const el = e.currentTarget;
+  try { el.setPointerCapture(e.pointerId); } catch {}
+  f.el.style.zIndex = ++FREE.z;
+  const onMove = (ev) => {
+    const dx = ev.clientX - sx;
+    const dy = ev.clientY - sy;
+    if (!moved) {
+      if (Math.abs(dx) + Math.abs(dy) < (dir ? 2 : 6)) return;
+      moved = true;
+      if (!FREE.on) setFree(true);
+      f.el.classList.add('dragging');
+    }
+    let { l, t, r, b } = from;
+    if (!dir) {
+      const w = r - l;
+      const h = b - t;
+      l = clamp(l + dx, 0, box.width - w);
+      t = clamp(t + dy, 0, box.height - h);
+      r = l + w;
+      b = t + h;
+    } else {
+      if (dir.includes('w')) l = clamp(l + dx, 0, r - MIN_W);
+      if (dir.includes('e')) r = clamp(r + dx, l + MIN_W, box.width);
+      if (dir.includes('n')) t = clamp(t + dy, 0, b - MIN_H);
+      if (dir.includes('s')) b = clamp(b + dy, t + MIN_H, box.height);
+      const w = r - l;
+      const h = b - t;
+      const want = frameShapes(f).map((ar) => ({ ar, off: Math.abs(w / h / ar - 1) })).sort((a, c) => a.off - c.off)[0];
+      if (want && (ev.shiftKey || want.off < .035)) {
+        if (/[ns]/.test(dir) && !/[ew]/.test(dir)) r = Math.min(box.width, l + h * want.ar);
+        else if (dir.includes('n')) t = Math.max(0, b - w / want.ar);
+        else b = Math.min(box.height, t + w / want.ar);
+      }
+    }
+    setRect(f, { x: l / box.width, y: t / box.height, w: (r - l) / box.width, h: (b - t) / box.height });
+    placeFrame(f);
+  };
+  const onUp = () => {
+    el.removeEventListener('pointermove', onMove);
+    el.removeEventListener('pointerup', onUp);
+    el.removeEventListener('pointercancel', onUp);
+    f.el.classList.remove('dragging');
+    if (moved) saveRects();
+  };
+  el.addEventListener('pointermove', onMove);
+  el.addEventListener('pointerup', onUp);
+  el.addEventListener('pointercancel', onUp);
+}
+
+// ----- vários monitores num quadro -----
+const videoAspect = (v) => (v && v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 16 / 9);
+const frameVideos = (f) => f.idx.map((i) => f.tile.parts[i].video);
+// Lado a lado, como na mesa.
+const frameAspect = (f) => frameVideos(f).reduce((sum, v) => sum + videoAspect(v), 0);
+// Formatos sem sobra: lado a lado ou empilhados.
+function frameShapes(f) {
+  const vids = frameVideos(f);
+  const row = frameAspect(f);
+  return vids.length > 1 ? [row, row / vids.length / vids.length] : [row];
+}
+// Quantas colunas deixam a imagem maior neste espaço? (quadro largo: lado a lado; alto: empilhado)
+function fitVideos(box, vids, w, h) {
+  if (!vids.length || !w || !h) return;
+  const ar = vids.reduce((sum, v) => sum + videoAspect(v), 0) / vids.length;
+  let best = null;
+  for (let cols = vids.length; cols >= 1; cols--) {
+    const rows = Math.ceil(vids.length / cols);
+    const cw = Math.min(w / cols, (h / rows) * ar);
+    if (!best || cw > best.cw * 1.01) best = { cols, cw };
+  }
+  box.style.gridTemplateColumns = `repeat(${best.cols}, ${Math.floor(best.cw)}px)`;
+  box.style.gridAutoRows = `${Math.floor(best.cw / ar)}px`;
+}
+function layoutFrame(f) {
+  f.el.style.setProperty('--ar', frameAspect(f).toFixed(4));
+  const box = f.el.querySelector('.vids');
+  if (f.idx.length > 1) fitVideos(box, frameVideos(f), box.clientWidth, box.clientHeight);
+  else { box.style.gridTemplateColumns = ''; box.style.gridAutoRows = ''; }
+}
+const frameOfEl = new WeakMap();
+const frameSizer = new ResizeObserver((list) => {
+  for (const it of list) { const f = frameOfEl.get(it.target); if (f) layoutFrame(f); }
+});
+
+// Separar: um quadro por monitor. Juntar: todos de volta no primeiro quadro.
+function splitTile(id) {
+  const tile = S.tiles.get(id);
+  if (!tile || tile.split || tile.parts.length < 2) return;
+  const first = tile.frames[0];
+  keepRect(first);
+  const old = FREE.rects[popKey(id)];
+  tile.split = true;
+  first.idx = [0];
+  tile.parts.forEach((p, i) => { if (i) tile.frames.push(makeFrame(tile, [i])); });
+  // Primeira vez: ocupam o palco em partes iguais. Depois, cada um volta pra onde foi deixado.
+  const n = tile.parts.length;
+  const box = $('grid').getBoundingClientRect();
+  tile.frames.forEach((f, i) => {
+    if (okRect(FREE.rects[rectKey(f)]) || !box.width || !box.height) return;
+    const cols = Math.ceil(Math.sqrt(n));
+    const rows = Math.ceil(n / cols);
+    const w = Math.min((box.width - 12 * (cols - 1)) / cols, ((box.height - 12 * (rows - 1)) / rows) * frameAspect(f));
+    const h = w / frameAspect(f);
+    const top = clamp(old ? (old.y + old.h / 2) * box.height - (h * rows) / 2 : 0, 0, box.height - h * rows - 12 * (rows - 1));
+    setRect(f, {
+      x: ((i % cols) * (w + 12)) / box.width, w: w / box.width,
+      y: (top + Math.floor(i / cols) * (h + 12)) / box.height, h: h / box.height,
+    });
+  });
+  if (!FREE.on) { FREE.on = true; store('sp-free', '1'); }   // duas janelas = cada uma no seu lugar
+  saveRects();
+  dressTile(tile);
+  renderStage();
+}
+function joinTile(id) {
+  const tile = S.tiles.get(id);
+  if (!tile || !tile.split) return;
+  const [first, ...rest] = tile.frames;
+  tile.split = false;
+  first.idx = tile.parts.map((_, i) => i);
+  first.hidden = false;
+  first.el.classList.remove('hidden');
+  for (const f of rest) dropFrame(f);
+  tile.frames = [first];
+  S.focus = first.key;
+  dressTile(tile);
+  renderStage();
+}
+function dropFrame(f) {
+  frameSizer.unobserve(f.el);
+  if (document.fullscreenElement === f.el) document.exitFullscreen().catch(() => {});
+  f.el.remove();
+}
+// Fechar um dos monitores separados: some só ele (o som continua). O último fecha a transmissão.
+function hideFrame(f) {
+  const tile = f.tile;
+  if (tile.frames.filter((o) => !o.hidden).length <= 1) { unwatch(tile.id); return; }
+  f.hidden = true;
+  f.el.classList.add('hidden');
+  applySound(tile);
+  toast('Monitor fechado. Para trazer de volta, use “Juntar monitores” no outro.', '', 5000);
   renderStage();
 }
 
@@ -960,19 +1208,29 @@ function makeCard(id, p) {
   el.className = 'tile card-stream';
   el.innerHTML = `
     <div class="cs">
-      ${svg(p.cam ? ICON.cam : ICON.screen, 46)}
+      <span class="cs-ico">${p.cam ? svg(ICON.cam, 40) : svg(ICON.screen, 40).repeat(Math.min(p.screens, 3))}</span>
       <div class="cs-name"></div>
       <div class="cs-meta"><span class="pill live">AO VIVO</span><span class="cs-aud"></span></div>
       <button class="btn primary" type="button"></button>
+      <label class="cs-mute"><input type="checkbox"> Entrar sem som</label>
     </div>`;
   el.querySelector('.cs-name').textContent = p.name;
-  el.querySelector('.cs-aud').textContent = (p.cam ? 'câmera · ' : '') + (p.audio ? 'com som' : 'sem som');
+  el.querySelector('.cs-aud').textContent = (p.cam ? 'câmera · ' : p.screens > 1 ? `${p.screens} monitores · ` : '') + (p.audio ? 'com som' : 'sem som');
   const btn = el.querySelector('button');
   btn.textContent = pending ? 'Conectando…' : 'Assistir';
   btn.disabled = pending;
   btn.onclick = () => watch(id);
+  const mute = el.querySelector('.cs-mute');
+  mute.classList.toggle('hidden', !p.audio);
+  mute.firstElementChild.checked = watchMuted();
+  mute.firstElementChild.onchange = (e) => {
+    store('tav-watch-muted', e.target.checked ? '1' : '0');
+    renderStage();
+  };
   return el;
 }
+// Configurações → Transmissão → "Entrar sem som" (também no cartão de cada transmissão).
+const watchMuted = () => store('tav-watch-muted') === '1';
 
 // ---------------- assistir quando quiser (estilo Discord) ----------------
 function watch(id) {
@@ -1001,6 +1259,7 @@ function unwatch(id) {
   const p = S.view.get(id);
   if (p) noAuto.set(popKey(id), p.seq);
   S.watching.delete(id);
+  S.sound.delete(id);   // da próxima vez começa do zero (com ou sem som, conforme a opção)
   relay(id, { t: 'watch', on: false });
   removeTile(id);
 }
@@ -1045,7 +1304,7 @@ function showReaction(target, emoji, who) {
   } else {
     const tile = S.tiles.get(target);
     if (!tile) return;
-    layer = tile.el.querySelector('.react-layer');
+    layer = (tile.frames.find((f) => !f.hidden) || tile.frames[0]).el.querySelector('.react-layer');
     left = 8 + Math.random() * 72;
   }
   const el = document.createElement('div');
@@ -1080,7 +1339,13 @@ function closePicker(value) {
 function pickConfirm() {
   if (!picker) return;
   store('tav-pick-kind', picker.kind);
-  if (picker.kind !== 'camera') { if (picker.chosen) closePicker(picker.chosen); return; }
+  if (picker.kind !== 'camera') {
+    const list = picker.sources.filter((s) => picker.picked.includes(s.id));   // na ordem dos monitores na mesa
+    if (!list.length) return;
+    if (picker.kind === 'screen') store('tav-pick-all', list.length > 1 ? '1' : '0');
+    closePicker({ sources: list.map((s) => ({ id: s.id, label: s.short || s.label })) });
+    return;
+  }
   if (!CAM.stream) return;
   const choice = { cam: CAM.stream, mic: $('micSel').value };
   CAM.stream = null;
@@ -1109,37 +1374,81 @@ function renderPicker() {
     empty.textContent = picker.sources.length ? 'Nada para mostrar aqui.' : 'Carregando…';
     grid.appendChild(empty);
   }
-  for (const s of list) {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'src' + (picker.chosen === s.id ? ' sel' : '');
-    const thumb = document.createElement('div');
-    thumb.className = 'thumb';
-    if (s.thumb) {
-      const img = document.createElement('img');
-      img.src = s.thumb; img.alt = '';
-      thumb.appendChild(img);
-    }
-    const nm = document.createElement('div');
-    nm.className = 'sname';
-    if (s.icon) {
-      const ic = document.createElement('img');
-      ic.src = s.icon; ic.alt = '';
-      nm.appendChild(ic);
-    }
-    const label = document.createElement('span');
-    label.textContent = s.label;
-    label.title = s.label;
-    nm.appendChild(label);
-    card.append(thumb, nm);
-    card.onclick = () => { picker.chosen = s.id; renderPicker(); };
-    card.ondblclick = () => closePicker(s.id);
-    grid.appendChild(card);
+  const multi = picker.kind === 'screen' && list.length > 1;
+  if (multi) grid.appendChild(allScreensCard(list));
+  for (const s of list) grid.appendChild(sourceCard(s, multi));
+  const n = picker.picked.length;
+  $('pickGo').disabled = !n;
+  $('pickGo').textContent = n > 1 ? `Transmitir ${n} monitores` : 'Transmitir';
+  $('pickNote').textContent = n > 1
+    ? `Os ${n} monitores vão juntos numa transmissão só${sharePrefs().audio ? ', com o som do PC (sem o Discord)' : ', sem som'}.`
+    : !sharePrefs().audio ? 'Sem som.'
+    : picker.kind === 'screen' ? 'Com o som do PC, sem o Discord. O microfone não vai junto.'
+    : 'Com o som só deste app. O microfone não vai junto.';
+}
+function thumbEl(s) {
+  const thumb = document.createElement('div');
+  thumb.className = 'thumb';
+  if (s.thumb) {
+    const img = document.createElement('img');
+    img.src = s.thumb; img.alt = '';
+    thumb.appendChild(img);
   }
-  $('pickGo').disabled = !picker.chosen;
-  $('pickNote').textContent = !sharePrefs().audio ? 'Sem som'
-    : picker.kind === 'screen' ? 'Com o som do PC, sem o Discord · sem microfone'
-    : 'Com o som só deste app · sem microfone';
+  return thumb;
+}
+// Clicar escolhe só aquele; a caixinha no canto soma ou tira (pra quem tem 3 ou mais e quer só alguns).
+function sourceCard(s, multi) {
+  const card = document.createElement('div');
+  card.className = 'src' + (picker.picked.includes(s.id) ? ' sel' : '');
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
+  const nm = document.createElement('div');
+  nm.className = 'sname';
+  if (s.icon) {
+    const ic = document.createElement('img');
+    ic.src = s.icon; ic.alt = '';
+    nm.appendChild(ic);
+  }
+  const label = document.createElement('span');
+  label.textContent = s.label;
+  label.title = s.label;
+  nm.appendChild(label);
+  card.append(thumbEl(s), nm);
+  if (multi) {
+    const add = document.createElement('input');
+    add.type = 'checkbox';
+    add.className = 'src-add';
+    add.checked = picker.picked.includes(s.id);
+    add.title = 'Somar este monitor à transmissão';
+    add.setAttribute('aria-label', `Somar ${s.label} à transmissão`);
+    add.onclick = (e) => e.stopPropagation();
+    add.onchange = () => {
+      picker.picked = add.checked ? [...picker.picked, s.id] : picker.picked.filter((x) => x !== s.id);
+      renderPicker();
+    };
+    card.appendChild(add);
+  }
+  card.onclick = () => { picker.picked = [s.id]; renderPicker(); };
+  card.onkeydown = (e) => { if (e.key === ' ') { e.preventDefault(); card.onclick(); } };
+  card.ondblclick = () => { picker.picked = [s.id]; pickConfirm(); };
+  return card;
+}
+function allScreensCard(list) {
+  const all = list.map((s) => s.id);
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'src src-all' + (all.every((id) => picker.picked.includes(id)) ? ' sel' : '');
+  const row = document.createElement('div');
+  row.className = 'all-thumbs';
+  for (const s of list) row.appendChild(thumbEl(s));
+  const text = document.createElement('div');
+  text.className = 'all-text';
+  text.appendChild(document.createElement('b')).textContent = list.length === 2 ? 'Os dois monitores juntos' : `Os ${list.length} monitores juntos`;
+  text.appendChild(document.createElement('span')).textContent = 'Seus amigos veem todos na mesma transmissão e podem separar em janelas.';
+  card.append(row, text);
+  card.onclick = () => { picker.picked = all; renderPicker(); };
+  card.ondblclick = () => { picker.picked = all; pickConfirm(); };
+  return card;
 }
 
 // "Tela 1 · 1920×1080 (principal)" — com dois monitores dá pra saber qual é qual.
@@ -1148,19 +1457,20 @@ function screenLabel(s, screens) {
   const main = s.primary && screens.length > 1 ? ' (principal)' : '';
   return (screens.length > 1 ? `Tela ${screens.indexOf(s) + 1}` : 'Tela inteira') + size + main;
 }
-// Já deixa marcada a tela principal.
-function defaultScreen(sources) {
+// Já deixa marcada a tela principal — ou todas, se da última vez foram todas.
+function defaultScreens(sources) {
   const screens = sources.filter((s) => s.isScreen);
+  if (screens.length > 1 && store('tav-pick-all') === '1') return screens.map((s) => s.id);
   const main = screens.find((s) => s.primary) || screens[0];
-  return main ? main.id : null;
+  return main ? [main.id] : [];
 }
 
-// Resolve com o id da tela/janela, com { cam, mic } (câmera) ou null (cancelou).
+// Resolve com { sources: [{ id, label }] } (telas/janela), com { cam, mic } (câmera) ou null (cancelou).
 function pickSource() {
   if (picker) closePicker(null);
   return new Promise((resolve) => {
     const last = store('tav-pick-kind');
-    picker = { resolve, kind: ['window', 'camera'].includes(last) ? last : 'screen', chosen: null, sources: [] };
+    picker = { resolve, kind: ['window', 'camera'].includes(last) ? last : 'screen', picked: [], sources: [] };
     $('picker').classList.remove('hidden');
     document.addEventListener('keydown', onPickerKey);
     if (picker.kind === 'camera') camOpen(store('tav-cam') || '');
@@ -1172,8 +1482,11 @@ function pickSource() {
       const screens = sources.filter((s) => s.isScreen);
       mine.sources = sources
         .filter((s) => s.isScreen || s.name !== document.title)   // não lista o próprio app
-        .map((s) => ({ ...s, label: s.isScreen ? screenLabel(s, screens) : s.name }));
-      if (mine.kind === 'screen') mine.chosen = defaultScreen(mine.sources);
+        .map((s) => ({
+          ...s, label: s.isScreen ? screenLabel(s, screens) : s.name,
+          short: s.isScreen && screens.length > 1 ? `Tela ${screens.indexOf(s) + 1}` : '',
+        }));
+      if (mine.kind === 'screen') mine.picked = defaultScreens(mine.sources);
       renderPicker();
     }).catch((err) => {
       if (picker !== mine) return;
@@ -1190,7 +1503,7 @@ for (const t of document.querySelectorAll('#picker .tab')) {
   t.onclick = () => {
     if (!picker || picker.kind === t.dataset.kind) return;
     picker.kind = t.dataset.kind;
-    picker.chosen = picker.kind === 'screen' ? defaultScreen(picker.sources) : null;
+    picker.picked = picker.kind === 'screen' ? defaultScreens(picker.sources) : [];
     if (picker.kind === 'camera') camOpen(store('tav-cam') || '');
     else camStop();
     renderPicker();
@@ -1379,38 +1692,45 @@ async function startShare() {
     : false;
   const video = { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: q.fps, max: q.fps } };
 
-  let options;
   let appAudio = null;
+  let sources = [{ id: '', label: '' }];
   if (IS_APP) {
     const choice = await pickSource();
-    if (choice && typeof choice === 'object') return startCamera(choice, prefs);
-    const sourceId = choice;
-    if (!sourceId || !S.peer) return;
+    if (choice && choice.cam) return startCamera(choice, prefs);
+    if (!choice || !S.peer) return;
+    sources = choice.sources;
     // Primeiro tenta o som separado por app; se o Windows não deixar, usa o som do PC inteiro.
-    if (withAudio) appAudio = await AppAudio.start(sourceId);
+    if (withAudio) appAudio = await AppAudio.start(sources[0].id);
     if (!S.peer) { AppAudio.stop(); return; }
-    await window.tav.select(sourceId, withAudio && !appAudio);
-    options = { video, audio: withAudio && !appAudio ? audio : false };
-  } else {
-    options = {
-      video, audio,
-      systemAudio: withAudio ? 'include' : 'exclude',
-      selfBrowserSurface: 'exclude',
-      surfaceSwitching: 'include',
-    };
   }
 
-  let stream;
-  try {
-    // Captura só a tela e o áudio do sistema — nunca o microfone.
-    stream = await navigator.mediaDevices.getDisplayMedia(options);
-  } catch (err) {
-    if (appAudio) AppAudio.stop();
-    if (err && err.name !== 'NotAllowedError' && err.name !== 'AbortError') {
-      toast('Não foi possível capturar a tela: ' + (err.message || err.name), 'err');
+  // Um monitor = uma captura. Com vários, cada um vira uma faixa de vídeo da mesma transmissão
+  // (qualidade cheia em cada um, e quem assiste consegue separar). O som vai só uma vez.
+  let stream = null;
+  const screens = [];
+  for (const src of sources) {
+    const first = !stream;
+    const options = IS_APP
+      ? { video, audio: first && withAudio && !appAudio ? audio : false }
+      : { video, audio, systemAudio: withAudio ? 'include' : 'exclude', selfBrowserSurface: 'exclude', surfaceSwitching: 'include' };
+    try {
+      if (IS_APP) await window.tav.select(src.id, first && withAudio && !appAudio);
+      // Captura só a tela e o áudio do sistema — nunca o microfone.
+      const got = await navigator.mediaDevices.getDisplayMedia(options);
+      if (stream) got.getVideoTracks().forEach((t) => stream.addTrack(t));
+      else stream = got;
+      screens.push({ label: src.label });
+    } catch (err) {
+      if (stream) { toast(`Não consegui capturar ${src.label || 'um dos monitores'} — transmitindo sem ele.`, 'warn', 7000); continue; }
+      if (sources.length > 1 && src !== sources[sources.length - 1]) continue;   // tenta o próximo monitor
+      if (appAudio) AppAudio.stop();
+      if (err && err.name !== 'NotAllowedError' && err.name !== 'AbortError') {
+        toast('Não foi possível capturar a tela: ' + (err.message || err.name), 'err');
+      }
+      return;
     }
-    return;
   }
+  if (!stream) { if (appAudio) AppAudio.stop(); return; }
   if (!S.peer || S.localStream) {
     stream.getTracks().forEach((t) => t.stop());
     if (appAudio) AppAudio.stop();
@@ -1429,7 +1749,7 @@ async function startShare() {
     toast('Este Windows não deixa separar o som do Discord — transmitindo o som do PC inteiro.', 'warn', 8000);
   }
   S.audioMode = appAudio ? appAudio.mode : (stream.getAudioTracks().length ? 'loopback' : 'none');
-  beginShare(stream, q, prefs, false);
+  beginShare(stream, q, prefs, false, screens);
 }
 
 // Câmera (+ microfone, se escolheu um). A imagem já vem aberta da prévia do seletor.
@@ -1451,19 +1771,19 @@ async function startCamera({ cam, mic }, prefs) {
   if (!S.peer || S.localStream) { stream.getTracks().forEach((t) => t.stop()); return; }
   if (micFailed) toast('Não consegui abrir o microfone — transmitindo a câmera sem som.', 'warn', 7000);
   S.audioMode = stream.getAudioTracks().length ? 'mic' : 'none';
-  beginShare(stream, q, prefs, true);
+  beginShare(stream, q, prefs, true, [{ label: '' }]);
 }
 
-function beginShare(stream, q, prefs, cam) {
-  const track = stream.getVideoTracks()[0];
-  if (track) {
+function beginShare(stream, q, prefs, cam, screens) {
+  for (const track of stream.getVideoTracks()) {
     // Tela: segura a resolução. Câmera: deixa o navegador equilibrar (gente se mexendo).
     if (!cam) { try { track.contentHint = q.hint; } catch {} }
-    track.addEventListener('ended', () => { if (S.localStream === stream) stopShare(); });   // janela fechada, câmera desligada…
+    track.addEventListener('ended', () => onShareEnded(stream, track));   // janela fechada, monitor ou câmera desligados…
   }
 
   S.localStream = stream;
   S.cam = cam;
+  S.screens = screens;
   S.quality = q;
   S.encoder = prefs.encoder;
   S.encoderUsed = null;
@@ -1472,12 +1792,48 @@ function beginShare(stream, q, prefs, cam) {
   S.since.share = Date.now();
   S.wanted = new Set();
   S.watchers = new Set();
-  $('selfPreview').srcObject = stream;
+  renderSelf();
   sendState();
   renderShareUI();
   renderStage();
   obsSync();
   sfx('live');
+}
+
+// Um dos monitores sumiu (cabo, energia): segue com os que sobraram. Se não sobrou nenhum, para.
+function onShareEnded(stream, track) {
+  if (S.localStream !== stream) return;
+  const i = stream.getVideoTracks().indexOf(track);
+  if (stream.getVideoTracks().filter((t) => t.readyState === 'live').length === 0) { stopShare(); return; }
+  stream.removeTrack(track);
+  const [gone] = S.screens.splice(i, 1);
+  for (const id of [...S.outCalls.keys()]) closeOut(id);
+  syncCalls();
+  sendState();
+  renderSelf();
+  renderShareUI();
+  toast(`${(gone && gone.label) || 'Um monitor'} foi desconectado — a transmissão segue com o resto.`, 'warn', 7000);
+}
+
+// A sua prévia: um quadrinho por monitor, lado a lado.
+function renderSelf() {
+  const box = $('selfVids');
+  for (const v of [...box.querySelectorAll('video')].slice(1)) { v.srcObject = null; v.remove(); }
+  const tracks = S.localStream ? S.localStream.getVideoTracks() : [];
+  $('selfPreview').srcObject = tracks.length > 1 ? new MediaStream([tracks[0]]) : S.localStream;
+  for (const t of tracks.slice(1)) {
+    const v = newVideo();
+    v.srcObject = new MediaStream([t]);
+    box.appendChild(v);
+  }
+  $('selfBox').style.setProperty('--n', Math.max(1, tracks.length));
+}
+function newVideo() {
+  const v = document.createElement('video');
+  v.muted = true;
+  v.autoplay = true;
+  v.playsInline = true;
+  return v;
 }
 
 function stopShare(silent) {
@@ -1487,13 +1843,14 @@ function stopShare(silent) {
   stream.getTracks().forEach((t) => t.stop());
   AppAudio.stop();
   S.cam = false;
+  S.screens = [];
   S.audioMode = 'none';
   S.encoderUsed = null;
   S.encoderCodec = '';
   S.wanted = new Set();
   S.watchers = new Set();
   for (const id of [...S.outCalls.keys()]) closeOut(id);
-  $('selfPreview').srcObject = null;
+  renderSelf();
   obsSync();
   $('reactLayer').textContent = '';
   if (!silent) {
@@ -1519,7 +1876,7 @@ function callPeer(id, tries = 0) {
   if (!S.localStream || !S.peer || S.peer.destroyed || S.peer.disconnected) return;
   const seq = S.seq;
   const encoder = S.encoder;
-  const call = S.peer.call(id, S.localStream, { metadata: { seq }, sdpTransform: (sdp) => tuneSdp(sdp, encoder) });
+  const call = S.peer.call(id, S.localStream, { metadata: { seq, screens: S.screens.map((x) => x.label) }, sdpTransform: (sdp) => tuneSdp(sdp, encoder) });
   if (!call) return;
   const entry = { call, seq };
   S.outCalls.set(id, entry);
@@ -1584,12 +1941,15 @@ function tuneSender(call) {
   const pc = call.peerConnection;
   if (!pc) return;
   const apply = async () => {
+    // Dois monitores não dobram o upload: cada um leva um pouco menos que um sozinho.
+    const n = S.screens.length;
+    const cut = n > 2 ? .6 : n > 1 ? .75 : 1;
     for (const sender of pc.getSenders()) {
       if (!sender.track || sender.track.kind !== 'video') continue;
       try {
         const params = sender.getParameters();
         if (!params.encodings || !params.encodings.length) continue;
-        params.encodings[0].maxBitrate = S.quality.bitrate;
+        params.encodings[0].maxBitrate = Math.round(S.quality.bitrate * cut);
         params.encodings[0].maxFramerate = S.quality.fps;
         await sender.setParameters(params);
       } catch (e) { console.warn('[bitrate]', e); }
@@ -1611,6 +1971,7 @@ function onIncomingCall(call) {
   const seq = Number(call.metadata && call.metadata.seq) || 0;
   const old = S.tiles.get(call.peer);
   if (old && old.seq > seq) { call.close(); return; }
+  closeMenu();   // o menu "Separar" é do quadro antigo
   if (old) removeTile(call.peer);
 
   call.answer(undefined, { sdpTransform: (sdp) => tuneSdp(sdp, null) });   // não envio nada de volta
@@ -1625,32 +1986,59 @@ function onIncomingCall(call) {
 }
 
 function makeTile(id, seq, call) {
+  // Quem transmite manda o nome de cada monitor junto da chamada ("Tela 1", "Tela 2").
+  const names = call.metadata && Array.isArray(call.metadata.screens) ? call.metadata.screens : [];
+  const tile = { id, seq, call, parts: [], frames: [], split: false, names: names.slice(0, 8).map((n) => String(n || '').slice(0, 40)) };
+  tile.video = newVideo();   // o primeiro monitor; é ele que carrega o som
+  tile.video.muted = false;
+  tile.parts.push({ video: tile.video });
+  // Começa do jeito escolhido; se for só uma reconexão, continua como estava.
+  const was = S.sound.get(id);
+  tile.sound = was && was.seq === seq ? was : { seq, muted: watchMuted(), vol: 1, quiet: watchMuted() };
+  S.sound.set(id, tile.sound);
+  tile.frames.push(makeFrame(tile, [0]));
+  tile.el = tile.frames[0].el;
+  dressTile(tile);
+  tile.video.addEventListener('playing', () => {
+    tile.playing = true;
+    for (const f of tile.frames) f.el.querySelector('.tile-wait').classList.add('hidden');
+  });
+  setTimeout(() => {
+    if (!tile.el.isConnected || tile.video.readyState >= 2) return;
+    tile.el.querySelector('.tile-wait span').textContent =
+      'Ainda conectando… Se não abrir, a rede de um de vocês pode estar bloqueando a conexão direta.';
+  }, 20000);
+  return tile;
+}
+
+// Um quadro na tela, com os botões. Todos os quadros da mesma pessoa mandam no mesmo som.
+function makeFrame(tile, idx) {
+  const { id } = tile;
   const el = document.createElement('div');
   el.className = 'tile';
   el.innerHTML = `
-    <video playsinline autoplay></video>
+    <div class="vids"></div>
     <div class="react-layer"></div>
     <div class="tile-wait"><div class="spin"></div><span>Conectando à transmissão…</span></div>
-    <button class="btn unmute hidden" type="button">${svg(ICON.vol)} Clique para ouvir o som</button>
+    <button class="unmute hidden" type="button">${svg(ICON.mute, 16)}<span>Sem som. Clique para ouvir</span></button>
     <div class="tile-bar">
-      <span class="pill live">AO VIVO</span>
       <span class="tname"></span>
-      <div class="reacts"></div>
       <span class="aud-off hidden">sem som</span>
+      <div class="reacts"></div>
       <div class="aud hidden">
         <button class="ib mute" type="button" title="Silenciar">${svg(ICON.vol)}</button>
         <input class="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
       </div>
-      <button class="ib obs" type="button" title="Copiar o link desta câmera para o OBS (Fonte de navegador)">${svg(ICON.link)}</button>
-      <button class="ib pop" type="button" title="Abrir numa janela separada">${svg(ICON.popout)}</button>
+      <button class="ib split hidden" type="button"></button>
+      <button class="ib obs" type="button" title="Copiar o link desta imagem para o OBS (Fonte de navegador)">${svg(ICON.link)}</button>
+      <button class="ib pop" type="button" title="Abrir numa janela do Windows">${svg(ICON.popout)}</button>
       <button class="ib fs" type="button" title="Tela cheia (ou clique duas vezes)">${svg(ICON.fs)}</button>
-      <button class="ib stopw" type="button" title="Parar de assistir">${svg(ICON.close)}</button>
-    </div>`;
-  const video = el.querySelector('video');
-  const muteBtn = el.querySelector('.mute');
-  const vol = el.querySelector('.vol');
-  const unmuteBtn = el.querySelector('.unmute');
-  el.querySelector('.tname').textContent = nameOf(id);
+      <button class="ib stopw" type="button">${svg(ICON.close)}</button>
+    </div>
+    ${['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map((d) => `<i class="rz ${d}" data-d="${d}"></i>`).join('')}`;
+  const f = { tile, idx, el, key: idx.includes(0) ? id : `${id}#${idx[0]}`, hidden: false };
+  frameOfEl.set(el, f);
+  const vids = el.querySelector('.vids');
 
   const reacts = el.querySelector('.reacts');
   for (const emoji of REACTIONS) {
@@ -1662,90 +2050,166 @@ function makeTile(id, seq, call) {
     reacts.appendChild(b);
   }
 
-  const syncAudioUI = () => {
-    const off = video.muted || video.volume === 0;
-    muteBtn.innerHTML = svg(off ? ICON.mute : ICON.vol);
-    muteBtn.title = off ? 'Ativar som' : 'Silenciar';
+  const snd = tile.sound;
+  el.querySelector('.mute').onclick = () => {
+    snd.muted = !snd.muted && snd.vol > 0;
+    if (!snd.muted && snd.vol === 0) snd.vol = .8;
+    applySound(tile);
   };
-  muteBtn.onclick = () => {
-    video.muted = !video.muted;
-    if (!video.muted && video.volume === 0) { video.volume = 0.8; vol.value = 0.8; }
-    unmuteBtn.classList.add('hidden');
-    syncAudioUI();
+  el.querySelector('.vol').oninput = (e) => {
+    snd.vol = Number(e.target.value);
+    snd.muted = snd.vol === 0;
+    applySound(tile);
   };
-  vol.oninput = () => {
-    video.volume = Number(vol.value);
-    video.muted = video.volume === 0;
-    unmuteBtn.classList.add('hidden');
-    syncAudioUI();
+  el.querySelector('.unmute').onclick = () => {
+    snd.muted = false;
+    if (snd.vol === 0) snd.vol = .8;
+    applySound(tile);
+    tile.video.play().catch(() => {});
   };
-  unmuteBtn.onclick = () => {
-    video.muted = false;
-    video.play().catch(() => {});
-    unmuteBtn.classList.add('hidden');
-    syncAudioUI();
-  };
+
   const toggleFs = () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else el.requestFullscreen().catch(() => {});
   };
   el.querySelector('.fs').onclick = toggleFs;
-  el.querySelector('.pop').onclick = () => popOut(id);
+  vids.ondblclick = toggleFs;
+  const part = () => (tile.split ? f.idx[0] : null);
+  el.querySelector('.pop').onclick = () => popOut(id, part());
   el.querySelector('.obs').onclick = () => {
     const key = popKey(id);
     if (!key.startsWith('u:')) { toast('Não deu pra gerar o link dessa pessoa.', 'err'); return; }
-    copyObsLink('u/' + key.slice(2), `de ${nameOf(id)}`);
+    copyObsLink('u/' + key.slice(2) + (tile.split ? `/${f.idx[0] + 1}` : ''), `de ${nameOf(id)}`);
   };
-  el.querySelector('.stopw').onclick = () => unwatch(id);
-  video.ondblclick = toggleFs;
+  el.querySelector('.split').onclick = (e) => {
+    if (tile.split) { joinTile(id); return; }
+    const btn = e.currentTarget;
+    if (menuOpen() && menuAnchor === btn) { closeMenu(); return; }
+    const r = btn.getBoundingClientRect();
+    openMenu([
+      { icon: ICON.split, label: 'Separar aqui no app', sub: 'Cada monitor vira um quadro que você move e redimensiona', run: () => splitTile(id) },
+      { icon: ICON.popout, label: 'Abrir em janelas do Windows', sub: 'Uma janela para cada monitor, em qualquer lugar da sua tela',
+        run: () => tile.parts.forEach((_, i) => popOut(id, i)) },
+    ], r.left - 120, r.top - 128, btn);
+  };
+  el.querySelector('.stopw').onclick = () => hideFrame(f);
+
   // Clicar numa tela pequena (embaixo) traz ela pro destaque.
   el.addEventListener('click', (e) => {
-    if (el.classList.contains('tmini') && !e.target.closest('button, input')) focusTile(id);
+    if (el.classList.contains('tmini') && !e.target.closest('button, input')) focusTile(f.key);
   });
+  // Tamanho livre: borda ou canto muda o tamanho; arrastar a imagem muda o lugar.
+  for (const h of el.querySelectorAll('.rz')) h.addEventListener('pointerdown', (e) => { e.preventDefault(); dragFrame(f, h.dataset.d, e); });
+  vids.addEventListener('pointerdown', (e) => { if (FREE.on && !document.fullscreenElement) dragFrame(f, '', e); });
 
-  // Esconde a barra quando o mouse fica parado.
+  // Esconde a barra quando o mouse fica parado (ou sai).
   let idleTimer;
+  const rest = () => el.classList.add('idle');
   const wake = () => {
     el.classList.remove('idle');
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => el.classList.add('idle'), 2500);
+    idleTimer = setTimeout(rest, 2500);
   };
   el.addEventListener('mousemove', wake);
+  el.addEventListener('mouseleave', () => { clearTimeout(idleTimer); idleTimer = setTimeout(rest, 400); });
   wake();
 
-  video.addEventListener('playing', () => el.querySelector('.tile-wait').classList.add('hidden'));
-  setTimeout(() => {
-    if (!el.isConnected || video.readyState >= 2) return;
-    el.querySelector('.tile-wait span').textContent =
-      'Ainda conectando… Se não abrir, a rede de um de vocês pode estar bloqueando a conexão direta.';
-  }, 20000);
-
   $('grid').prepend(el);
-  return { id, seq, call, el, video, syncAudioUI };
+  frameSizer.observe(el);
+  return f;
+}
+
+// Põe cada vídeo no seu quadro e acerta nomes e botões (depois de separar, juntar, trocar de nome…).
+function dressTile(tile) {
+  const many = tile.parts.length > 1;
+  const label = (i) => tile.names[i] || `Tela ${i + 1}`;
+  for (const f of tile.frames) {
+    const box = f.el.querySelector('.vids');
+    for (const v of frameVideos(f)) {
+      if (v.parentNode === box) continue;
+      box.appendChild(v);   // trocar de lugar pausa o vídeo
+      if (v.srcObject) v.play().catch(() => {});
+    }
+    f.el.classList.toggle('multi', f.idx.length > 1);
+    f.el.querySelector('.tname').textContent = nameOf(tile.id) + (tile.split ? ` · ${label(f.idx[0])}` : many ? ` · ${tile.parts.length} monitores` : '');
+    f.el.querySelector('.tile-wait').classList.toggle('hidden', !!tile.playing);
+    const split = f.el.querySelector('.split');
+    split.classList.toggle('hidden', !many);
+    split.innerHTML = svg(tile.split ? ICON.join : ICON.split);
+    split.title = tile.split ? 'Juntar monitores' : 'Separar monitores';
+    f.el.querySelector('.stopw').title = tile.split ? 'Fechar este monitor' : 'Parar de assistir';
+    layoutFrame(f);
+  }
+  applySound(tile);
+}
+
+function applySound(tile) {
+  const snd = tile.sound;
+  const has = !!tile.stream && tile.stream.getAudioTracks().length > 0;
+  if (!snd.muted) snd.quiet = false;
+  tile.video.muted = snd.muted;
+  tile.video.volume = snd.vol;
+  const first = tile.frames.find((f) => !f.hidden);
+  for (const f of tile.frames) {
+    const q = (sel) => f.el.querySelector(sel);
+    q('.aud').classList.toggle('hidden', !has);
+    q('.aud-off').classList.toggle('hidden', has || !tile.stream);
+    q('.unmute').classList.toggle('hidden', !(has && snd.quiet && f === first));   // só quando começou sem som, e uma vez só
+    q('.mute').innerHTML = svg(snd.muted ? ICON.mute : ICON.vol);
+    q('.mute').title = snd.muted ? 'Ativar som' : 'Silenciar';
+    q('.mute').classList.toggle('off', snd.muted);
+    q('.vol').value = snd.muted ? 0 : snd.vol;
+  }
 }
 
 function attachStream(tile, stream) {
-  const { el, video } = tile;
-  if (video.srcObject === stream) return;
-  video.srcObject = stream;
-  const updateAudio = () => {
-    const has = stream.getAudioTracks().length > 0;
-    el.querySelector('.aud').classList.toggle('hidden', !has);
-    el.querySelector('.aud-off').classList.toggle('hidden', has);
+  if (tile.stream === stream) return;
+  tile.stream = stream;
+  const sync = () => {
+    if (tile.stream !== stream) return;
+    // A ordem dos monitores é a ordem das faixas na conexão.
+    const pc = tile.call.peerConnection;
+    const order = pc ? pc.getTransceivers().map((t) => t.receiver.track) : [];
+    const vids = stream.getVideoTracks().sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const audio = stream.getAudioTracks();
+    if (vids.length > 1) {
+      setTracks(tile.video, [vids[0], ...audio]);
+      vids.slice(1).forEach((t, i) => {
+        let part = tile.parts[i + 1];
+        if (!part) {
+          part = { video: newVideo() };
+          part.video.addEventListener('resize', () => tile.frames.forEach(layoutFrame));
+          tile.parts.push(part);
+        }
+        setTracks(part.video, [t]);
+      });
+      if (!tile.split) tile.frames[0].idx = tile.parts.map((_, i) => i);
+    } else if (tile.video.srcObject !== stream) {
+      tile.video.srcObject = stream;
+    }
+    dressTile(tile);
   };
-  updateAudio();
-  stream.addEventListener('addtrack', updateAudio);
-  stream.addEventListener('removetrack', updateAudio);
-  video.muted = false;
-  video.play().catch(() => {
+  sync();
+  tile.video.addEventListener('resize', () => tile.frames.forEach(layoutFrame));
+  stream.addEventListener('addtrack', () => { sync(); popsFollow(); });
+  stream.addEventListener('removetrack', sync);
+  tile.video.play().catch(() => {
     // Som automático bloqueado: toca mudo e oferece um botão.
-    video.muted = true;
-    video.play().catch(() => {});
-    if (stream.getAudioTracks().length) el.querySelector('.unmute').classList.remove('hidden');
-    tile.syncAudioUI();
+    tile.sound.muted = true;
+    tile.sound.quiet = true;
+    applySound(tile);
+    tile.video.play().catch(() => {});
   });
-  tile.syncAudioUI();
+  for (const p of tile.parts.slice(1)) p.video.play().catch(() => {});
+  renderStage();
   popsFollow();
+}
+// Troca as faixas de um vídeo sem recarregar à toa.
+function setTracks(video, tracks) {
+  const now = video.srcObject ? video.srcObject.getTracks() : [];
+  if (now.length === tracks.length && tracks.every((t) => now.includes(t))) return;
+  video.srcObject = new MediaStream(tracks);
+  video.play().catch(() => {});
 }
 
 function removeTile(id) {
@@ -1753,9 +2217,8 @@ function removeTile(id) {
   if (!tile) return;
   S.tiles.delete(id);
   try { tile.call.close(); } catch {}
-  if (document.fullscreenElement === tile.el) document.exitFullscreen().catch(() => {});
-  tile.video.srcObject = null;
-  tile.el.remove();
+  for (const f of tile.frames) dropFrame(f);
+  for (const p of tile.parts) p.video.srcObject = null;
   renderStage();
   popsFollow();
   // A conexão caiu mas a pessoa continua transmitindo: se tem janela separada aberta, reconecta.
@@ -1767,14 +2230,14 @@ function removeTile(id) {
 // "Captura de janela". Ela fica ligada à PESSOA (conta), não à transmissão: se a pessoa parar e
 // voltar, sair e entrar de novo na sala, ou a conexão cair, a imagem volta sozinha na mesma
 // janela — o OBS não perde a captura. Sem som (o som continua saindo pela janela principal).
-const POPS = new Map();   // chave da pessoa -> { key, id, win, title }
+const POPS = new Map();   // chave da pessoa (+ '#n' se for só um monitor) -> { key, base, part, id, win, title }
 let popSeq = 0;
 function popKey(id) {
   const p = S.view.get(id);
   return p && p.uid ? 'u:' + p.uid : 'p:' + id;
 }
 function popVideo(pop) {
-  try { return pop.win.closed ? null : pop.win.document.getElementById('v'); } catch { return null; }
+  try { return pop.win.closed ? null : pop.win.document.getElementById('v'); } catch { return null; }   // o primeiro vídeo
 }
 // Monta a página da janela (de novo, se o Electron trocou o documento em branco por outro).
 function popBuild(pop) {
@@ -1791,8 +2254,13 @@ function popBuild(pop) {
   video.autoplay = true;
   video.muted = true;
   video.playsInline = true;
-  video.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;background:#000';
-  doc.body.appendChild(video);
+  video.style.cssText = POP_VIDEO;
+  const wall = doc.createElement('div');   // os monitores juntos (ou um só)
+  wall.id = 'w';
+  wall.style.cssText = 'width:100%;height:100%;display:grid;place-content:center;gap:0';
+  wall.appendChild(video);
+  doc.body.appendChild(wall);
+  pop.win.addEventListener('resize', () => popFit(pop));
   // O cursor some com o mouse parado (pra não aparecer na live). Duplo clique = tela cheia.
   let idle = null;
   const wake = () => {
@@ -1802,7 +2270,7 @@ function popBuild(pop) {
   };
   doc.addEventListener('mousemove', wake);
   wake();
-  video.addEventListener('dblclick', () => {
+  wall.addEventListener('dblclick', () => {
     if (doc.fullscreenElement) doc.exitFullscreen().catch(() => {});
     else doc.documentElement.requestFullscreen().catch(() => {});
   });
@@ -1811,9 +2279,20 @@ function popBuild(pop) {
   }, 0));
   return video;
 }
-function popOut(id) {
+const POP_VIDEO = 'width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;display:block;background:#000';
+function popFit(pop) {
+  const video = popVideo(pop);
+  if (!video) return;
+  const wall = video.parentNode;
+  const vids = [...wall.querySelectorAll('video')];
+  if (vids.length > 1) fitVideos(wall, vids, pop.win.innerWidth, pop.win.innerHeight);
+  else { wall.style.gridTemplateColumns = '100%'; wall.style.gridAutoRows = '100%'; }
+}
+// part = número do monitor (0, 1…) ou null para todos juntos.
+function popOut(id, part = null) {
   if (!IS_APP) return;
-  const key = popKey(id);
+  const base = popKey(id);
+  const key = base + (part === null ? '' : '#' + part);
   const old = POPS.get(key);
   if (old && !old.win.closed) {
     old.id = id;
@@ -1821,10 +2300,11 @@ function popOut(id) {
     old.win.focus();
     return;
   }
-  const title = `ScreenPLAY - ${nameOf(id)}`;
+  const tile = S.tiles.get(id);
+  const title = `ScreenPLAY - ${nameOf(id)}` + (part === null ? '' : ` (${(tile && tile.names[part]) || `Tela ${part + 1}`})`);
   const win = window.open('about:blank', 'sp-pop-' + (++popSeq));
   if (!win) { toast('Não consegui abrir a janela separada.', 'err'); return; }
-  const pop = { key, id, win, title };
+  const pop = { key, base, part, id, win, title };
   POPS.set(key, pop);
   popBuild(pop);
   win.addEventListener('load', () => { popBuild(pop); feedPop(pop); });
@@ -1838,14 +2318,30 @@ function popOut(id) {
 }
 // Põe na janela a imagem que estou recebendo dessa pessoa agora (ou deixa preta se não tem).
 function feedPop(pop) {
-  const video = popVideo(pop) || popBuild(pop);
-  if (!video) return;
+  const first = popVideo(pop) || popBuild(pop);
+  if (!first) return;
   const tile = S.tiles.get(pop.id);
-  const stream = (tile && tile.video.srcObject) || null;
-  if (video.srcObject !== stream) {
-    video.srcObject = stream;
-    if (stream) video.play().catch(() => {});
+  const parts = !tile ? [] : pop.part === null ? tile.parts : tile.parts.slice(pop.part, pop.part + 1);
+  const wall = first.parentNode;
+  const vids = [...wall.querySelectorAll('video')];
+  while (vids.length > Math.max(1, parts.length)) { const v = vids.pop(); v.srcObject = null; v.remove(); }
+  while (vids.length < parts.length) {
+    const v = pop.win.document.createElement('video');
+    v.autoplay = true;
+    v.muted = true;
+    v.playsInline = true;
+    v.style.cssText = POP_VIDEO;
+    wall.appendChild(v);
+    vids.push(v);
   }
+  vids.forEach((v, i) => {
+    const stream = (parts[i] && parts[i].video.srcObject) || null;
+    if (v.srcObject === stream) return;
+    v.srcObject = stream;
+    v.onresize = () => popFit(pop);
+    if (stream) v.play().catch(() => {});
+  });
+  popFit(pop);
 }
 // Depois de qualquer mudança na sala: acha a pessoa de cada janela (pode ter voltado com outro id)
 // e, se ela está transmitindo e eu não estou assistindo, volta a assistir sozinho.
@@ -1855,10 +2351,10 @@ const noAuto = new Map();   // chave da pessoa -> seq da transmissão que eu fec
 function popsFollow() {
   for (const pop of [...POPS.values()]) {
     if (pop.win.closed) { POPS.delete(pop.key); continue; }
-    const id = [...S.view.keys()].find((pid) => pid !== S.myId && popKey(pid) === pop.key);
+    const id = [...S.view.keys()].find((pid) => pid !== S.myId && popKey(pid) === pop.base);
     if (id) pop.id = id;
   }
-  const keys = new Set([...POPS.keys(), ...obsKeys()]);
+  const keys = new Set([...[...POPS.values()].map((p) => p.base), ...obsKeys()]);
   for (const [id, p] of S.view) {
     if (id === S.myId || !keys.has(popKey(id))) continue;
     if (p.sharing && S.entered && !S.leaving && !S.tiles.has(id) && !S.watching.has(id) && noAuto.get(popKey(id)) !== p.seq) watch(id);
@@ -1893,8 +2389,13 @@ function obsSource(slot) {
     const v = S.localStream.getVideoTracks();
     return v.length ? new MediaStream(v) : null;
   }
+  const [, uid, part] = slot.split('/');   // u/<conta> = todos os monitores; u/<conta>/2 = só o segundo
   for (const [id, tile] of S.tiles) {
-    if ('u/' + (popKey(id).startsWith('u:') ? popKey(id).slice(2) : '') === slot && tile.video.srcObject) return tile.video.srcObject;
+    if (popKey(id) !== 'u:' + uid || !tile.video.srcObject) continue;
+    const parts = part ? tile.parts.slice(Number(part) - 1, Number(part)) : tile.parts;
+    if (!parts.length) return null;
+    if (tile.parts.length === 1) return tile.video.srcObject;
+    return new MediaStream([...parts.flatMap((p) => p.video.srcObject.getVideoTracks()), ...tile.stream.getAudioTracks()]);
   }
   return null;
 }
@@ -1969,15 +2470,17 @@ function onObsEvent(ev) {
 }
 if (IS_APP && window.tav.onObs) window.tav.onObs(onObsEvent);
 // Pessoas que têm link do OBS aberto (chave igual à da janela separada: 'u:<conta>').
-const obsKeys = () => new Set([...OBS.sessions.values()].filter((s) => s.slot.startsWith('u/')).map((s) => 'u:' + s.slot.slice(2)));
+const obsKeys = () => new Set([...OBS.sessions.values()].filter((s) => s.slot.startsWith('u/')).map((s) => 'u:' + s.slot.split('/')[1]));
 
-function closePop(key) {
-  const pop = POPS.get(key);
-  POPS.delete(key);
-  if (pop && !pop.win.closed) { try { pop.win.close(); } catch {} }
+function closePop(base) {   // todas as janelas dessa pessoa
+  for (const pop of [...POPS.values()]) {
+    if (pop.base !== base) continue;
+    POPS.delete(pop.key);
+    if (!pop.win.closed) { try { pop.win.close(); } catch {} }
+  }
 }
 function closeAllPops() {
-  for (const key of [...POPS.keys()]) closePop(key);
+  for (const pop of [...POPS.values()]) closePop(pop.base);
 }
 
 // O codificador só vale depois de "Aplicar" (assim fica claro que mudou).
@@ -2256,6 +2759,7 @@ function showView(name) {
   for (const [id, v] of [['welcomeView', 'welcome'], ['noChanView', 'nochan'], ['chatView', 'chat'], ['roomView', 'room']]) {
     $(id).classList.toggle('hidden', v !== name);
   }
+  renderVoice();   // dentro da sala os botões ficam no cabeçalho dela
   if (name === 'welcome') renderWelcome();
   if (name === 'nochan') renderNoChan();
   if (name === 'chat' && M.atBottom) $('msgList').scrollTop = $('msgList').scrollHeight;
@@ -2268,7 +2772,7 @@ function renderWelcome() {
     : G.error ? 'Não consegui carregar seus grupos'
     : has ? `Olá, ${S.myName}!` : 'Crie seu primeiro grupo';
   $('welcomeText').textContent = !G.ready ? '' : G.error || (has
-    ? 'Escolha um grupo na barra da esquerda — ou crie outro, ou entre num com convite.'
+    ? 'Escolha um grupo lá em cima, crie outro ou entre num com convite.'
     : 'Um grupo é o cantinho seu e dos seus amigos: canais de texto pra conversar e salas pra transmitir a tela.');
   $('welcomeCreate').classList.toggle('hidden', !G.ready || !!G.error);
   $('welcomeJoin').classList.toggle('hidden', !G.ready || !!G.error);
@@ -2277,7 +2781,7 @@ function renderNoChan() {
   const loading = !G.chError && G.channels === null;
   $('noChanTitle').textContent = G.chError ? 'Não consegui abrir o grupo' : loading ? 'Carregando…' : 'Nenhum canal de texto';
   $('noChanText').textContent = G.chError || (loading ? '' : isOwner()
-    ? 'Crie um no + ao lado de “Canais de texto”.'
+    ? 'Crie um no + ao lado de “Conversas”.'
     : 'O dono do grupo ainda não criou canais de texto.');
 }
 
@@ -2291,12 +2795,23 @@ function renderRail() {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'rail-btn';
-    if (g.photo) paintPhoto(b, g.photo);
-    else b.textContent = groupInitials(g.name);
-    b.dataset.tip = g.name;
-    b.setAttribute('aria-label', g.name);
+    b.title = g.name;
+    const pic = document.createElement('span');
+    pic.className = 'g-pic';
+    if (g.photo) paintPhoto(pic, g.photo);
+    else pic.textContent = groupInitials(g.name);
+    const name = document.createElement('span');
+    name.className = 'g-name';
+    name.textContent = g.name;
+    b.append(pic, name);
     b.onclick = () => openGroup(g.id);
     b.oncontextmenu = (e) => { e.preventDefault(); groupMenu(g.id, e.clientX, e.clientY); };
+    if (S.group && S.group.gid === g.id) {   // estou numa sala deste grupo (vermelho = transmitindo)
+      const dot = document.createElement('span');
+      dot.className = 'here-dot' + (S.localStream ? ' live' : '');
+      dot.innerHTML = svg(ICON.screen, 15);
+      b.appendChild(dot);
+    }
     item.appendChild(b);
     const pings = pingCount(g.id);
     if (pings) {
@@ -2305,12 +2820,6 @@ function renderRail() {
       badge.textContent = pings > 9 ? '9+' : String(pings);
       badge.title = 'Marcaram você neste grupo';
       item.appendChild(badge);
-    }
-    if (S.group && S.group.gid === g.id) {
-      const dot = document.createElement('span');
-      dot.className = 'here-dot';
-      dot.innerHTML = svg(ICON.screen, 9);
-      item.appendChild(dot);
     }
     box.appendChild(item);
   }
@@ -2343,16 +2852,19 @@ function renderChannelList() {
   const owner = g.ownerUid === G.uid;
   const texts = G.channels.filter((c) => c.type === 'text');
   const streams = G.channels.filter((c) => c.type === 'stream');
-  box.appendChild(chanSection('Canais de texto', owner ? 'Criar canal de texto' : '', () => newChannel('text')));
-  for (const ch of texts) box.appendChild(chanEl(ch, owner));
-  if (!texts.length) box.appendChild(chanNote('Nenhum canal ainda.'));
   box.appendChild(chanSection('Salas de transmissão', owner ? 'Criar sala de transmissão' : '', () => newChannel('stream')));
   for (const ch of streams) {
-    box.appendChild(chanEl(ch, owner));
     const people = roomPeople(ch.id);
-    if (people.length) box.appendChild(peopleList(people));
+    const room = document.createElement('div');
+    room.className = 'room-box' + (people.length ? ' busy' : '') + (people.some((p) => p.live) ? ' live' : '');
+    room.appendChild(chanEl(ch, owner));
+    if (people.length) room.appendChild(peopleList(people));
+    box.appendChild(room);
   }
   if (!streams.length) box.appendChild(chanNote('Nenhuma sala ainda.'));
+  box.appendChild(chanSection('Conversas', owner ? 'Criar canal de texto' : '', () => newChannel('text')));
+  for (const ch of texts) box.appendChild(chanEl(ch, owner));
+  if (!texts.length) box.appendChild(chanNote('Nenhum canal ainda.'));
   box.scrollTop = keep;
 }
 function chanNote(text) {
@@ -2446,6 +2958,7 @@ function peopleList(people) {
     nm.textContent = cleanName(p.name);
     li.append(av, nm);
     if (p.live) {
+      li.className = 'live';
       const b = document.createElement('span');
       b.className = 'pill live';
       b.textContent = 'AO VIVO';
@@ -2578,6 +3091,7 @@ function renderRoomHead() {
 function renderVoice() {
   const on = !!S.group;
   $('voicePanel').classList.toggle('hidden', !on);
+  $('voicePanel').classList.toggle('inroom', G.view === 'room');
   renderRail();
   if (!on) return;
   const g = groupOf(S.group.gid);
@@ -2586,6 +3100,9 @@ function renderVoice() {
   $('voiceShare').disabled = !S.entered || !canShare;
   $('voiceShare').textContent = S.localStream ? 'Parar' : 'Transmitir';
   $('voiceShare').classList.toggle('live', !!S.localStream);
+  $('roomShare').disabled = !S.entered || !canShare;
+  $('roomShareText').textContent = S.localStream ? 'Parar transmissão' : 'Transmitir';
+  $('roomShare').classList.toggle('on', !!S.localStream);
 }
 // Quem cuida da sala avisa no Firebase quem está nela (pra quem olha de fora ver).
 let roomPubTimer = null;
@@ -4123,14 +4640,14 @@ document.addEventListener('mousedown', (e) => {
 window.addEventListener('blur', closeMenu);
 window.addEventListener('resize', closeMenu);
 
-// ----- dica com o nome do grupo (passar o mouse na barra da esquerda) -----
+// ----- dica com o nome do grupo (passar o mouse na barra do topo) -----
 function showTip(el) {
   const t = $('tip');
   t.textContent = el.dataset.tip;
   t.classList.remove('hidden');
   const r = el.getBoundingClientRect();
-  t.style.left = r.right + 14 + 'px';
-  t.style.top = r.top + r.height / 2 - t.offsetHeight / 2 + 'px';
+  t.style.left = Math.max(8, Math.min(r.left, innerWidth - t.offsetWidth - 8)) + 'px';
+  t.style.top = r.bottom + 6 + 'px';
 }
 const hideTip = () => $('tip').classList.add('hidden');
 $('rail').addEventListener('mouseover', (e) => {
@@ -4142,7 +4659,8 @@ $('rail').addEventListener('mouseout', (e) => {
   if (el && !el.contains(e.relatedTarget)) hideTip();
 });
 $('rail').addEventListener('mouseleave', hideTip);
-$('rail').addEventListener('scroll', hideTip);
+// Muitos grupos: a rodinha do mouse anda pelas abas.
+$('groupList').addEventListener('wheel', (e) => { if (e.deltaY) $('groupList').scrollLeft += e.deltaY; }, { passive: true });
 
 // ----- eventos -----
 $('homeBtn').onclick = () => { hideTip(); openHome(); };
@@ -4168,10 +4686,14 @@ for (const b of document.querySelectorAll('.members-toggle')) {
     renderMembers();
   };
 }
-$('voiceShare').onclick = () => {
-  if (S.localStream) stopShare();
-  else if (S.entered) startShare();
-};
+for (const id of ['voiceShare', 'roomShare', 'emptyShare']) {
+  $(id).onclick = () => {
+    if (S.localStream) stopShare();
+    else if (S.entered) startShare();
+  };
+}
+$('roomLeave').onclick = () => leaveRoom();
+$('layoutBtn').onclick = () => setFree(!FREE.on);
 $('msgInput').addEventListener('keydown', (e) => {
   if (mentionKey(e)) { e.stopPropagation(); return; }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
@@ -4804,6 +5326,7 @@ async function fillSettings() {
   $('setEncoder').value = prefs.encoder;
   markEncoderApply();
   $('setAudio').checked = prefs.audio;
+  $('setWatchMuted').checked = watchMuted();
   if (!netTesting) { $('netTestNote').textContent = NET_TEST_HINT; $('netTestNote').style.color = ''; }
   $('setLinkPreview').checked = store('tav-link-preview') !== '0';
   const vol = Math.round(sfxVolume * 100);
@@ -4963,11 +5486,15 @@ function currentTheme() {
 function sameTheme(a, b) {
   return window.SP_THEME.KEYS.every(([k]) => String(a[k]).toLowerCase() === String(b[k]).toLowerCase());
 }
+// A barra da janela (minimizar, maximizar, fechar) é do Windows: acompanha as cores do tema.
+function syncWindowColors(vars) {
+  if (IS_APP && window.tav.settingsSet) window.tav.settingsSet({ windowBg: vars['--bg'], windowFg: vars['--text'] }).catch(() => {});
+}
 function persistTheme() {
   clearTimeout(themeSaveTimer);
   themeSaveTimer = setTimeout(() => {
     window.SP_THEME.save({ vars: themeVars });
-    if (IS_APP && window.tav.settingsSet) window.tav.settingsSet({ windowBg: themeVars['--bg'] }).catch(() => {});
+    syncWindowColors(themeVars);
   }, 250);
 }
 function markPresets() {
@@ -4991,10 +5518,12 @@ function resetTheme() {
   clearTimeout(themeSaveTimer);
   window.SP_THEME.save(null);
   window.SP_THEME.apply(null);
-  if (IS_APP && window.tav.settingsSet) window.tav.settingsSet({ windowBg: themeDefaults()['--bg'] }).catch(() => {});
+  syncWindowColors(themeDefaults());
   renderThemeEditor(themeDefaults());
   toast('Cores voltaram ao padrão.');
 }
+
+syncWindowColors(currentTheme());   // ao abrir vale o tema da página (o que o Windows guardou pode ser de antes)
 
 function renderThemeEditor(vars) {
   themeVars = { ...vars };
@@ -5066,6 +5595,7 @@ $('setQuality').addEventListener('change', (e) => store('tav-quality', e.target.
 $('setEncoder').addEventListener('change', markEncoderApply);
 $('setEncoderApply').onclick = applyEncoder;
 $('setAudio').addEventListener('change', (e) => store('tav-audio', e.target.checked ? '1' : '0'));
+$('setWatchMuted').addEventListener('change', (e) => { store('tav-watch-muted', e.target.checked ? '1' : '0'); renderStage(); });
 $('netTestBtn').onclick = testConnection;
 $('setLinkPreview').addEventListener('change', (e) => {
   store('tav-link-preview', e.target.checked ? '1' : '0');

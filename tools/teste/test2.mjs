@@ -18,8 +18,10 @@ const shot = async (page, file, w, h) => {
 
 let A, B;
 try {
-  A = await launch({ profile: 'ca', port: 9311, uid: 'ua', nick: 'Ana', room: ROOM });
-  B = await launch({ profile: 'cb', port: 9312, uid: 'ub', nick: 'Bia', room: ROOM });
+  [A, B] = await Promise.all([
+    launch({ profile: 'ca', port: 9311, uid: 'ua', nick: 'Ana', room: ROOM }),
+    launch({ profile: 'cb', port: 9312, uid: 'ub', nick: 'Bia', room: ROOM }),
+  ]);
   const a = A.page, b = B.page;
   await a.eval(`joinStream('gteste', { id: '${ROOM}', name: 'Sala' }); true`);
   await a.until('S.entered', 45000, 'Ana entrou');
@@ -28,7 +30,7 @@ try {
 
   // ---- tela inteira (como antes) ----
   await a.eval(`store('tav-pick-kind', 'screen'); store('tav-audio', '0'); startShare(); true`);
-  await a.until(`picker && picker.chosen && !$('pickGo').disabled`, 15000, 'seletor de telas carregou');
+  await a.until(`picker && picker.picked.length && !$('pickGo').disabled`, 15000, 'seletor de telas carregou');
   const scr = await a.eval(`({ tab: document.querySelector('#picker .tab.active').dataset.kind, cards: document.querySelectorAll('#srcGrid .src').length, cam: !!CAM.stream, camHidden: $('camPick').classList.contains('hidden') })`);
   ok('seletor abre em "Tela inteira" com as telas e sem ligar a câmera', scr.tab === 'screen' && scr.cards > 0 && !scr.cam && scr.camHidden, JSON.stringify(scr));
   await a.eval(`$('pickGo').click(); true`);

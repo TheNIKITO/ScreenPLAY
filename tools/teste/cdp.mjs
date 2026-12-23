@@ -5,6 +5,10 @@ import path from 'node:path';
 
 export const REPO = 'C:/Users/nicks/ScreenPLAY';
 const ELECTRON = path.join(REPO, 'node_modules/electron/dist/electron.exe');
+// SP_EXE=dist/win-unpacked/ScreenPLAY.exe: testa o app já empacotado em vez do código.
+const EXE = process.env.SP_EXE;
+// SP_N=1, 2…: outra dupla de cópias (perfil e portas próprios), para rodar dois testes ao mesmo tempo.
+const N = Number(process.env.SP_N) || 0;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function mockScript({ uid, nick, room }) {
@@ -84,19 +88,19 @@ export class Page {
 }
 
 export async function targets(port) {
-  const r = await fetch(`http://127.0.0.1:${port}/json/list`);
+  const r = await fetch(`http://127.0.0.1:${port + N * 10}/json/list`);
   return r.json();
 }
 
-// Abre uma cópia: TAV_PROFILE separado, minimizada, popups fora da tela, sem Discord, relé falso.
+// Abre uma cópia: TAV_PROFILE separado, invisível (TAV_HIDDEN), popups fora da tela, sem Discord, relé falso.
 export async function launch({ profile, port, uid, nick, room, extra = [] }) {
   const env = {
-    ...process.env, TAV_PROFILE: profile, TAV_NO_DISCORD: '1', TAV_POP_AT: '-24000,-24000',
+    ...process.env, TAV_PROFILE: profile + (N || ''), TAV_NO_DISCORD: '1', TAV_POP_AT: '-24000,-24000', TAV_HIDDEN: '1',
     TAV_RELAY_URL: 'http://127.0.0.1:9/',
   };
   delete env.ELECTRON_RUN_AS_NODE;
-  const proc = spawn(ELECTRON, ['.', '--minimized', `--remote-debugging-port=${port}`,
-    '--use-fake-device-for-media-stream=device-count=2', '--use-fake-ui-for-media-stream', ...extra], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(EXE || ELECTRON, [...(EXE ? [] : ['.']), `--remote-debugging-port=${port + N * 10}`,
+    '--use-fake-device-for-media-stream=device-count=2', '--use-fake-ui-for-media-stream', '--mute-audio', ...extra], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const log = [];
   proc.stdout.on('data', (d) => log.push(String(d)));
   proc.stderr.on('data', (d) => log.push(String(d)));

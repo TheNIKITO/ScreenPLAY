@@ -7,8 +7,10 @@ const ok = (name, cond, extra = '') => { results.push(`${cond ? 'OK  ' : 'FALHOU
 
 let A, B;
 try {
-  A = await launch({ profile: 'ca', port: 9311, uid: 'ua', nick: 'Ana', room: ROOM });
-  B = await launch({ profile: 'cb', port: 9312, uid: 'ub', nick: 'Bia', room: ROOM });
+  [A, B] = await Promise.all([
+    launch({ profile: 'ca', port: 9311, uid: 'ua', nick: 'Ana', room: ROOM }),
+    launch({ profile: 'cb', port: 9312, uid: 'ub', nick: 'Bia', room: ROOM }),
+  ]);
   const a = A.page, b = B.page;
 
   await a.eval(`joinStream('gteste', { id: '${ROOM}', name: 'Sala' }); true`);

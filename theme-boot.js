@@ -7,7 +7,7 @@
   // [variável CSS, nome que aparece na tela de personalizar]
   const KEYS = [
     ['--bg', 'Fundo'],
-    ['--panel', 'Painel lateral'],
+    ['--panel', 'Painéis'],
     ['--panel-2', 'Caixas'],
     ['--panel-3', 'Destaques e avisos'],
     ['--line', 'Bordas'],
@@ -23,11 +23,11 @@
     ['--bad', 'Ping ruim / erros'],
   ];
 
-  const ALERTS = { '--live': '#ff4d5e', '--good': '#3ba55d', '--warn': '#f0b232', '--bad': '#ed4245' };
+  const ALERTS = { '--live': '#ff3b47', '--good': '#3ba55d', '--warn': '#f0b232', '--bad': '#ed4245' };
   const PRESETS = {
     mono: { name: 'Preto e branco', vars: {
-      '--bg': '#0a0a0a', '--panel': '#121212', '--panel-2': '#1a1a1a', '--panel-3': '#232323', '--line': '#2a2a2a', '--line-2': '#3a3a3a',
-      '--text': '#f2f2f2', '--muted': '#9a9a9a', '--faint': '#5c5c5c', '--accent': '#f2f2f2', '--on-accent': '#0a0a0a', ...ALERTS } },
+      '--bg': '#0b0c0e', '--panel': '#15171a', '--panel-2': '#1d2024', '--panel-3': '#282c31', '--line': '#24282d', '--line-2': '#3a4047',
+      '--text': '#f3f4f5', '--muted': '#a0a7af', '--faint': '#6b737c', '--accent': '#f3f4f5', '--on-accent': '#0b0c0e', ...ALERTS } },
     azul: { name: 'Azul meia-noite', vars: {
       '--bg': '#0a0f1e', '--panel': '#0f162b', '--panel-2': '#151e38', '--panel-3': '#1c2747', '--line': '#222c4d', '--line-2': '#33406b',
       '--text': '#edf1ff', '--muted': '#98a3c7', '--faint': '#5b668c', '--accent': '#5b8cff', '--on-accent': '#ffffff', ...ALERTS } },
@@ -64,10 +64,22 @@
     root.style.colorScheme = luminance(bg) > 0.4 ? 'light' : 'dark';
   }
 
+  // Temas salvos nas versões 1.x: na 2.0 mudaram o vermelho do "ao vivo" e os cinzas do preto e branco.
+  // Quem usava os prontos passa para os tons novos; cor escolhida à mão fica como a pessoa deixou.
+  const OLD_LIVE = '#ff4d5e';
+  const OLD_MONO = ['#0a0a0a', '#121212', '#1a1a1a', '#232323', '#2a2a2a', '#3a3a3a', '#f2f2f2', '#9a9a9a', '#5c5c5c', '#f2f2f2', '#0a0a0a'];
+  function migrate(vars) {
+    const v = { ...vars };
+    const at = (i) => String(v[KEYS[i][0]]).toLowerCase();
+    if (OLD_MONO.every((color, i) => at(i) === color)) OLD_MONO.forEach((_, i) => { v[KEYS[i][0]] = PRESETS.mono.vars[KEYS[i][0]]; });
+    if (String(v['--live']).toLowerCase() === OLD_LIVE) v['--live'] = ALERTS['--live'];
+    return v;
+  }
+
   function load() {
     try {
       const theme = JSON.parse(localStorage.getItem('tav-theme') || 'null');
-      return theme && theme.vars ? theme : null;
+      return theme && theme.vars ? { ...theme, vars: migrate(theme.vars) } : null;
     } catch {
       return null;
     }

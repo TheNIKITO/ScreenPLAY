@@ -7,22 +7,19 @@
 <script src="theme-boot.js"></script>
 <style>
   /* Mesmas cores do app (o tema salvo em Personalizar é aplicado pelo theme-boot.js). */
-  :root { --bg: #0a0a0a; --text: #f2f2f2; --muted: #9a9a9a; --faint: #5c5c5c; --line: #2a2a2a; --accent: #f2f2f2; color-scheme: dark; }
+  :root { --bg: #0b0c0e; --text: #f3f4f5; --muted: #a0a7af; --faint: #6b737c; --line: #24282d; --accent: #f3f4f5; color-scheme: dark; }
   html, body { height: 100%; margin: 0; }
   body {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    background:
-      radial-gradient(260px 200px at 50% 30%, color-mix(in srgb, var(--text) 8%, transparent), transparent 70%),
-      var(--bg);
+    background: var(--bg);
     color: var(--text);
-    font: 14px "Segoe UI", system-ui, sans-serif;
+    font: 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     user-select: none; overflow: hidden;
     -webkit-app-region: drag;   /* dá pra arrastar a janelinha */
   }
-  .logo { width: 92px; height: 92px; animation: bob 2s ease-in-out infinite; }
-  @keyframes bob { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-4px) scale(1.04); } }
-  h1 { margin: 18px 0 0; font-size: 21px; font-weight: 400; letter-spacing: -.01em; color: var(--muted); }
-  h1 b { font-weight: 800; color: var(--text); }
+  .logo { width: 92px; height: 92px; }
+  h1 { margin: 18px 0 0; font: 400 25px/1 Bahnschrift, "Segoe UI", sans-serif; color: var(--muted); }
+  h1 b { font-weight: 700; color: var(--text); }
   #status { margin-top: 28px; min-height: 18px; padding: 0 20px; color: var(--muted); font-size: 13px; text-align: center; }
   .bar { position: relative; width: 190px; height: 6px; margin-top: 12px; border-radius: 999px; background: var(--line); overflow: hidden; }
   .fill { height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width .25s ease-out; }

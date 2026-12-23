@@ -1,6 +1,6 @@
 # ScreenPLAY
 
-Transmita a tela do seu PC para os amigos — com ou sem o som do PC. **O microfone e a câmera nunca são usados.**
+Transmita a tela do seu PC para os amigos: um monitor, todos juntos, só uma janela ou a câmera, com ou sem o som do PC. **A câmera e o microfone só ligam se você escolher.**
 
 ## Baixar
 
@@ -11,13 +11,22 @@ Na primeira vez o Windows pode mostrar "O Windows protegeu o computador": clique
 ## Como usar
 
 1. Abra o ScreenPLAY e crie sua conta (e-mail, senha e um nome de usuário).
-2. Clique no **+** da barra da esquerda e crie um **grupo** — ele já vem com o canal de texto `#geral` e uma sala de transmissão.
+2. Clique no **+** no topo e crie um **grupo** — ele já vem com o canal de texto `#geral` e uma sala de transmissão.
 3. Clique no nome do grupo → **Convidar pessoas** e mande o código para os amigos. Eles clicam em **Entrar com convite** e colam o código.
-4. Converse nos canais de texto. Para transmitir, entre numa **sala de transmissão**, clique em **Transmitir minha tela**, escolha a tela inteira ou uma janela, e marque se quer **com som do PC**.
+4. Converse nos canais de texto. Para transmitir, entre numa **sala de transmissão**, clique em **Transmitir** e escolha a tela inteira (um monitor ou todos juntos), uma janela ou a câmera. O som do PC liga e desliga em Configurações → **Transmissão**.
+
+### Assistindo
+
+- **Entrar sem som:** marque embaixo do botão **Assistir** (ou em Configurações → Transmissão) para a transmissão abrir muda.
+- **Dois monitores ou mais:** chegam juntos na mesma transmissão. O botão **Separar monitores** divide em quadros dentro do app ou em janelas do Windows.
+- **Tamanho livre:** puxe as bordas para mudar o tamanho e arraste a imagem para mudar de lugar. **Arrumar sozinho** volta ao automático.
+- **No OBS:** o botão de link na imagem copia o endereço para uma **Fonte de navegador**.
+
+### Grupos e conversa
 
 Só quem criou o grupo cria, renomeia e apaga canais e salas, e troca o nome e a foto do grupo.
 
-Na direita fica a lista de membros do grupo (online e offline, e em que sala cada um está). Clicando em alguém dá pra mandar uma **mensagem privada** — as conversas privadas ficam no **Início** (o logo no topo da barra). No chat dá pra mandar links, imagens e arquivos de até 8 MB (botão **+**, colar ou arrastar). Na engrenagem → **Perfil** você troca sua foto e escolhe um efeito animado para o seu nome.
+Na direita fica a lista de membros do grupo (online e offline, e em que sala cada um está). Clicando em alguém dá pra mandar uma **mensagem privada** — as conversas privadas ficam no **Início** (o logo no canto de cima). No chat dá pra mandar links, imagens e arquivos de até 8 MB (botão **+**, colar ou arrastar). Na engrenagem → **Perfil** você troca sua foto e escolhe um efeito animado para o seu nome.
 
 A imagem vai direto de um PC para o outro (WebRTC). Para os PCs se encontrarem é usado o servidor público gratuito do [PeerJS](https://peerjs.com/). As mensagens dos canais de texto ficam no Firebase.
 
