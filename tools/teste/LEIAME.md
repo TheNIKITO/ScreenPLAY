@@ -8,6 +8,7 @@ câmera/microfone falsos do Chromium. A sala de transmissão entre as duas é re
     node tools/teste/test2.mjs <pasta>    # tela inteira, fotos e fechar o app
     node tools/teste/test3.mjs            # links do OBS (um Edge invisível faz o papel do OBS)
     node tools/teste/test4.mjs            # vários monitores, separar, entrar sem som, tamanho livre
+    node tools/teste/test5.mjs            # captura rápida, preferência no processador, prévia leve
 
 `SP_EXE=dist/win-unpacked/ScreenPLAY.exe` testa o app já empacotado (faça isso antes de publicar).
 `SP_N=1` usa outra dupla de cópias, para rodar dois testes ao mesmo tempo (só o 2 e o 4: o 1 e o 3

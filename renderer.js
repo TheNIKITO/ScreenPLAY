@@ -183,8 +183,13 @@ function readName() {
 }
 function updateAwake() {
   // Não deixa o monitor apagar enquanto você transmite ou assiste.
-  if (IS_APP) window.tav.keepAwake(!!S.localStream || S.tiles.size > 0);
+  if (!IS_APP) return;
+  window.tav.keepAwake(!!S.localStream || S.tiles.size > 0);
+  // Transmitindo, o ScreenPLAY passa na frente no processador (senão o jogo toma tudo e a imagem trava).
+  const sharing = !!S.localStream;
+  if (window.tav.sharing && sharing !== sharingSent) { sharingSent = sharing; window.tav.sharing(sharing); }
 }
+let sharingSent = null;
 
 // ---------------- status no Discord (Rich Presence) ----------------
 // Transmitindo tem prioridade; senão, assistindo alguém; senão, só na sala. Manda só quando muda
@@ -1719,7 +1724,7 @@ async function startShare() {
       const got = await navigator.mediaDevices.getDisplayMedia(options);
       if (stream) got.getVideoTracks().forEach((t) => stream.addTrack(t));
       else stream = got;
-      screens.push({ label: src.label });
+      screens.push({ id: src.id, label: src.label });
     } catch (err) {
       if (stream) { toast(`Não consegui capturar ${src.label || 'um dos monitores'} — transmitindo sem ele.`, 'warn', 7000); continue; }
       if (sources.length > 1 && src !== sources[sources.length - 1]) continue;   // tenta o próximo monitor
@@ -1804,6 +1809,7 @@ function beginShare(stream, q, prefs, cam, screens) {
 function onShareEnded(stream, track) {
   if (S.localStream !== stream) return;
   const i = stream.getVideoTracks().indexOf(track);
+  if (!S.cam && S.screens[i]) checkCapture(S.screens[i].id, Date.now() - S.since.share);
   if (stream.getVideoTracks().filter((t) => t.readyState === 'live').length === 0) { stopShare(); return; }
   stream.removeTrack(track);
   const [gone] = S.screens.splice(i, 1);
@@ -1815,12 +1821,42 @@ function onShareEnded(stream, track) {
   toast(`${(gone && gone.label) || 'Um monitor'} foi desconectado — a transmissão segue com o resto.`, 'warn', 7000);
 }
 
-// A sua prévia: um quadrinho por monitor, lado a lado.
+// A captura parou sozinha com o monitor (ou a janela) ainda lá: foi a captura que falhou. Se foi logo no
+// começo, a captura rápida não serve neste PC — desliga e avisa que vale ao abrir o app de novo.
+async function checkCapture(id, lasted) {
+  if (!IS_APP || !id) return;
+  try {
+    const list = await window.tav.sources();
+    if (!list.some((x) => x.id === id)) return;   // monitor desligado ou janela fechada: normal
+    const app = await window.tav.settingsGet();
+    if (lasted < 15000 && app.gpuCaptureNow) {
+      await window.tav.settingsSet({ gpuCapture: false });
+      toast('A captura rápida não funcionou neste PC e foi desligada. Feche e abra o ScreenPLAY para transmitir do jeito comum.', 'warn', 15000);
+    } else {
+      toast('A captura da tela parou sozinha. Clique em Transmitir para voltar.', 'warn', 9000);
+    }
+  } catch (err) { console.warn('[captura]', err && err.message); }
+}
+
+// A sua prévia: um quadrinho por monitor, lado a lado. As telas aparecem nela a 5 quadros por segundo:
+// a 60, só a prévia gastava quase meio núcleo do processador e, com o ScreenPLAY aparecendo na tela
+// transmitida, cada quadro dela virava mais um quadro para capturar e enviar. A câmera segue normal.
+const PREVIEW_FPS = 5;
+let previews = [];
+function previewTrack(track) {
+  if (S.cam || track.readyState !== 'live') return track;
+  const light = track.clone();
+  light.applyConstraints({ frameRate: { max: PREVIEW_FPS } }).catch(() => {});
+  previews.push(light);
+  return light;
+}
 function renderSelf() {
   const box = $('selfVids');
   for (const v of [...box.querySelectorAll('video')].slice(1)) { v.srcObject = null; v.remove(); }
-  const tracks = S.localStream ? S.localStream.getVideoTracks() : [];
-  $('selfPreview').srcObject = tracks.length > 1 ? new MediaStream([tracks[0]]) : S.localStream;
+  for (const t of previews) t.stop();   // cópia esquecida = captura do monitor ligada para sempre
+  previews = [];
+  const tracks = S.localStream ? S.localStream.getVideoTracks().map(previewTrack) : [];
+  $('selfPreview').srcObject = tracks.length ? new MediaStream([tracks[0]]) : null;
   for (const t of tracks.slice(1)) {
     const v = newVideo();
     v.srcObject = new MediaStream([t]);
@@ -1927,7 +1963,38 @@ async function detectEncoder(pc, seq) {
   if (S.encoder === 'gpu' && S.encoderUsed === 'cpu') {
     toast('A placa de vídeo não pôde codificar a transmissão — usando o processador.', 'warn', 7000);
   }
+  if (S.encoderUsed === 'cpu') watchCpu(seq);
   renderShareUI();
+}
+
+// Codificando no processador: se cada quadro demora mais do que o tempo que tem até o próximo, quem
+// assiste vê travar. Mede por alguns segundos e avisa uma vez por transmissão.
+async function watchCpu(seq) {
+  let last = null;
+  let slow = 0;
+  while (S.seq === seq && S.localStream && S.encoderUsed === 'cpu') {
+    let frames = 0;
+    let time = 0;
+    for (const { call } of S.outCalls.values()) {
+      try {
+        (await call.peerConnection.getStats()).forEach((r) => {
+          if (r.type === 'outbound-rtp' && r.kind === 'video') { frames += r.framesEncoded || 0; time += r.totalEncodeTime || 0; }
+        });
+      } catch { /* essa conexão acabou de fechar */ }
+    }
+    const n = last ? frames - last.frames : 0;
+    if (n >= 30) slow = (time - last.time) / n > .9 / S.quality.fps ? slow + 1 : 0;   // tela parada quase não gera quadro: não conta
+    if (slow >= 2) {
+      const gpu = S.encoder === 'cpu';
+      toast(gpu
+        ? 'O processador não está dando conta de codificar e a transmissão pode travar. Clique aqui e troque o codificador para a placa de vídeo.'
+        : 'O processador não está dando conta de codificar e a transmissão pode travar. Clique aqui e escolha uma qualidade menor.',
+      'warn', 15000, () => openSettings('transmissao'));
+      return;
+    }
+    last = { frames, time };
+    await sleep(4000);
+  }
 }
 
 function closeOut(id) {
@@ -1959,9 +2026,25 @@ function tuneSender(call) {
     if (pc.connectionState === 'connected') {
       pc.removeEventListener('connectionstatechange', onState);
       apply();
+      if (S.encoder === 'gpu') for (const ms of FRESH_FRAMES) setTimeout(() => freshFrame(pc), ms);
     }
   };
   pc.addEventListener('connectionstatechange', onState);
+}
+
+// Ao conectar, o Chromium testa a velocidade da internet repetindo os pacotes que acabou de mandar. Com uma
+// imagem simples (poucos pacotes), as repetições confundem quem recebe HEVC e a imagem congela por 3 s,
+// até ele pedir outra. Um quadro completo logo depois da rajada resolve — e um segundo, por garantia.
+const FRESH_FRAMES = [400, 1200];
+async function freshFrame(pc) {
+  if (pc.connectionState !== 'connected') return;
+  for (const sender of pc.getSenders()) {
+    if (!sender.track || sender.track.kind !== 'video') continue;
+    try {
+      const params = sender.getParameters();
+      await sender.setParameters(params, { encodingOptions: params.encodings.map(() => ({ keyFrame: true })) });
+    } catch (e) { console.warn('[quadro completo]', e && e.message); }
+  }
 }
 
 // ---------------- assistir a tela dos outros ----------------
@@ -5340,6 +5423,7 @@ async function fillSettings() {
     try { app = await window.tav.settingsGet(); } catch { app = null; }
   }
   renderAutoStart(app);
+  renderGpuCapture(app);
   $('aboutVersion').textContent = app ? 'Versão ' + app.version : '';
 }
 
@@ -5354,6 +5438,18 @@ function renderAutoStart(app) {
   $('autoStartNote').textContent = can
     ? 'O ScreenPLAY abre sozinho quando você liga o PC.'
     : 'Disponível no ScreenPLAY instalado.';
+}
+// Captura rápida: muda na próxima vez que o app abrir (é uma opção de quando o motor liga).
+function renderGpuCapture(app) {
+  const has = !!(app && typeof app.gpuCapture === 'boolean');
+  $('setGpuCaptureRow').classList.toggle('hidden', !has);
+  if (!has) return;
+  $('setGpuCapture').checked = app.gpuCapture;
+  $('setGpuCaptureNote').textContent = app.gpuCapture !== app.gpuCaptureNow
+    ? `Vai ${app.gpuCapture ? 'ligar' : 'desligar'} quando você fechar e abrir o ScreenPLAY.`
+    : app.gpuCapture
+      ? 'A placa de vídeo captura a tela sem ocupar o processador. Desligue só se a sua tela chegar preta ou com defeito nos amigos.'
+      : 'Deixa a captura por conta da placa de vídeo e alivia o processador. Testada com placa NVIDIA no Windows 11 24H2 ou mais novo.';
 }
 async function changeAutoStart(patch) {
   if (!IS_APP || !window.tav.settingsSet) return;
@@ -5610,6 +5706,9 @@ $('setSfxVol').addEventListener('change', () => sfx('join'));
 $('setSfxTest').onclick = () => sfx('live');
 $('setAutoStart').addEventListener('change', (e) => changeAutoStart({ openAtLogin: e.target.checked }));
 $('setMinimized').addEventListener('change', (e) => changeAutoStart({ startMinimized: e.target.checked }));
+$('setGpuCapture').addEventListener('change', async (e) => {
+  try { renderGpuCapture(await window.tav.settingsSet({ gpuCapture: e.target.checked })); } catch { e.target.checked = !e.target.checked; }
+});
 $('themeReset').onclick = resetTheme;
 $('checkUpdateBtn').onclick = checkUpdateNow;
 $('openReleases').onclick = () => { if (IS_APP && window.tav.openReleases) window.tav.openReleases(); };

@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('tav', {
   sources: () => ipcRenderer.invoke('tav:sources'),
   select: (id, withAudio) => ipcRenderer.invoke('tav:select', id, withAudio),
   keepAwake: (on) => ipcRenderer.send('tav:awake', !!on),
+  sharing: (on) => ipcRenderer.send('tav:sharing', !!on),
   audioStart: (opts) => ipcRenderer.invoke('tav:audio-start', opts),
   audioStop: () => ipcRenderer.invoke('tav:audio-stop'),
   onPcm: (cb) => listen('tav:pcm', cb),

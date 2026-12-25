@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, powerMonitor, powerSaveBlocker, screen, session, shell } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
@@ -48,7 +48,7 @@ const hiddenOpts = HIDDEN ? { x: -24000, y: -24000, opacity: 0, skipTaskbar: tru
 const RELEASES_URL = 'https://github.com/TheNIKITO/ScreenPLAY/releases';
 
 // Configurações que o lado Windows precisa antes da página abrir (salvas em userData/settings.json).
-let settings = { startMinimized: false, windowBg: '#0b0c0e', windowFg: '', obsKey: '' };
+let settings = { startMinimized: false, windowBg: '#0b0c0e', windowFg: '', obsKey: '', gpuCapture: null };
 function settingsFile() { return path.join(app.getPath('userData'), 'settings.json'); }
 function loadSettings() {
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* primeira vez */ }
@@ -56,6 +56,34 @@ function loadSettings() {
 function saveSettings() {
   try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch (err) { console.warn('[settings]', err.message); }
 }
+loadSettings();
+
+// Captura rápida: o quadro da tela vai da captura para o codificador sem sair da placa de vídeo. Do jeito
+// comum ele passa pelo processador; com o jogo usando tudo, cada captura demora, o Chromium espaça as
+// próximas e a transmissão cai para poucos quadros por segundo. Vem desligado de fábrica no Chromium, então
+// só liga sozinho onde foi testado: Windows 11 24H2 ou mais novo, só com placa NVIDIA. Nos outros PCs dá
+// para ligar em Configurações. gpuCapture: null = automático; true/false = escolha da pessoa.
+function onlyNvidia() {
+  try {
+    // O DirectX anota no registro as placas que viu desde que o Windows ligou (mesmo LastSeen da raiz).
+    const out = execFileSync('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\DirectX', '/s'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
+    const seen = (/LastSeen\s+REG_QWORD\s+(0x[0-9a-f]+)/i.exec(out) || [])[1];
+    const vendors = out.split(/\r?\n(?=HKEY_)/)
+      .filter((key) => /^\s*HKEY_[^\r\n]*\\\{[0-9a-f-]+\}/i.test(key) && seen && key.includes(seen))
+      .map((key) => Number((/VendorId\s+REG_DWORD\s+(0x[0-9a-f]+)/i.exec(key) || [])[1]))
+      .filter((v) => v && v !== 0x1414);   // 0x1414 = placa "de mentira" do próprio Windows
+    return vendors.length > 0 && vendors.every((v) => v === 0x10de);
+  } catch { return false; }
+}
+let gpuCaptureAuto = null;
+function gpuCaptureWanted() {
+  if (typeof settings.gpuCapture === 'boolean') return settings.gpuCapture;
+  if (gpuCaptureAuto === null) gpuCaptureAuto = process.platform === 'win32' && Number(os.release().split('.')[2]) >= 26100 && onlyNvidia();
+  return gpuCaptureAuto;
+}
+const gpuCapture = gpuCaptureWanted();
+if (gpuCapture) app.commandLine.appendSwitch('enable-features', 'WebRtcAllowWgcUsingTexture');
+
 const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 const windowBg = () => (isHex(settings.windowBg) ? settings.windowBg : '#0b0c0e');
 // Os botões minimizar/maximizar/fechar ficam por cima da barra do topo, com as cores do tema.
@@ -74,12 +102,17 @@ function getAppSettings() {
   const openAtLogin = canAutoStart()
     ? app.getLoginItemSettings({ path: process.execPath, args: loginArgs() }).openAtLogin
     : false;
-  return { openAtLogin, startMinimized: !!settings.startMinimized, canAutoStart: canAutoStart(), version: app.getVersion() };
+  return {
+    openAtLogin, startMinimized: !!settings.startMinimized, canAutoStart: canAutoStart(), version: app.getVersion(),
+    gpuCapture: gpuCaptureWanted(),   // o que vai valer na próxima vez que o app abrir
+    gpuCaptureNow: gpuCapture,        // o que está valendo agora
+  };
 }
 function setAppSettings(patch) {
   const before = getAppSettings();
   const old = JSON.stringify(settings);
   if (patch && typeof patch.startMinimized === 'boolean') settings.startMinimized = patch.startMinimized;
+  if (patch && (typeof patch.gpuCapture === 'boolean' || patch.gpuCapture === null)) settings.gpuCapture = patch.gpuCapture;
   if (patch && isHex(patch.windowBg)) settings.windowBg = patch.windowBg;
   if (patch && isHex(patch.windowFg)) settings.windowFg = patch.windowFg;
   if (JSON.stringify(settings) !== old) {
@@ -121,7 +154,6 @@ if (!gotLock) {
 
 async function start() {
   Menu.setApplicationMenu(null);
-  loadSettings();
   registerIpc();
   startObsServer();
   // TAV_NO_DISCORD=1 nos testes: as cópias de teste não mexem no status do Discord de quem usa o PC.
@@ -567,6 +599,8 @@ function registerIpc() {
   ipcMain.handle('tav:audio-start', (e, opts) => startAppAudio(e.sender, opts || {}));
   ipcMain.handle('tav:audio-stop', () => stopAppAudio());
 
+  ipcMain.on('tav:sharing', (_e, on) => boost(!!on));
+
   ipcMain.on('tav:awake', (_e, on) => {
     if (on && awakeBlocker === null) {
       awakeBlocker = powerSaveBlocker.start('prevent-display-sleep');
@@ -575,6 +609,45 @@ function registerIpc() {
       awakeBlocker = null;
     }
   });
+}
+
+// ---------------- preferência no processador enquanto transmite ----------------
+// Com o jogo ocupando o processador inteiro, a captura e o envio ficavam na fila e a transmissão travava
+// (medido: de 8–18 para mais de 30 quadros por segundo só com isto). Enquanto você transmite, os processos
+// do ScreenPLAY ficam "acima do normal"; ao parar, voltam ao que eram. O Chromium pode mexer nisso sozinho
+// (janela minimizada, processo novo), então confere de novo a cada 3 s.
+const ABOVE_NORMAL = os.constants.priority.PRIORITY_ABOVE_NORMAL;
+const boosted = new Map();   // processo → prioridade que ele tinha
+let boostTimer = null;
+function ownPids() {
+  const pids = app.getAppMetrics().map((m) => m.pid);
+  if (audioProc && audioProc.pid) pids.push(audioProc.pid);
+  return pids;
+}
+function raisePids() {
+  for (const pid of ownPids()) {
+    try {
+      const now = os.getPriority(pid);
+      if (now <= ABOVE_NORMAL) continue;   // já está acima (número menor = mais prioridade)
+      os.setPriority(pid, ABOVE_NORMAL);
+      if (!boosted.has(pid)) boosted.set(pid, now);
+    } catch { /* o processo acabou de fechar */ }
+  }
+}
+function boost(on) {
+  if (process.platform !== 'win32' || on === !!boostTimer) return;
+  if (on) {
+    raisePids();
+    boostTimer = setInterval(raisePids, 3000);
+    return;
+  }
+  clearInterval(boostTimer);
+  boostTimer = null;
+  const alive = new Set(ownPids());
+  for (const [pid, before] of boosted) {
+    if (alive.has(pid)) { try { os.setPriority(pid, before); } catch { /* fechou */ } }
+  }
+  boosted.clear();
 }
 
 // ---------------- som app por app (ScreenPLAYAudio.exe) ----------------

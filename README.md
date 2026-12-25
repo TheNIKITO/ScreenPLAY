@@ -22,6 +22,14 @@ Na primeira vez o Windows pode mostrar "O Windows protegeu o computador": clique
 - **Tamanho livre:** puxe as bordas para mudar o tamanho e arraste a imagem para mudar de lugar. **Arrumar sozinho** volta ao automático.
 - **No OBS:** o botão de link na imagem copia o endereço para uma **Fonte de navegador**.
 
+### Se a sua transmissão travar
+
+Tudo em Configurações → **Transmissão**:
+
+- **Codificador:** deixe em **Placa de vídeo**. O processador só dá conta em PC folgado.
+- **Captura rápida:** a placa de vídeo pega a tela sozinha e deixa o processador para o jogo. Liga sozinha no Windows 11 24H2 ou mais novo com placa NVIDIA; nos outros PCs dá para ligar e testar.
+- **Qualidade:** com o PC cheio ou dois monitores juntos, **1080p · 30 fps** pesa a metade.
+
 ### Grupos e conversa
 
 Só quem criou o grupo cria, renomeia e apaga canais e salas, e troca o nome e a foto do grupo.
