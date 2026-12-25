@@ -159,11 +159,11 @@
         <div id="mentionPop" class="mention-pop hidden" role="listbox" aria-label="Marcar alguém"></div>
         <div id="attTray" class="att-tray hidden"></div>
         <div class="composer-box">
-          <button id="attachBtn" class="attach-btn" type="button" title="Enviar imagem ou arquivo (até 8 MB) — também dá pra colar ou arrastar" aria-label="Anexar imagem ou arquivo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg></button>
+          <button id="attachBtn" class="attach-btn" type="button" title="Enviar imagem ou arquivo (até 1 GB) — também dá pra colar ou arrastar" aria-label="Anexar imagem ou arquivo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg></button>
           <textarea id="msgInput" rows="1" maxlength="2000" aria-label="Mensagem"></textarea>
         </div>
       </form>
-      <div id="dropHint" class="drop-hint hidden"><div><svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg><b>Solte para enviar no chat</b><span>Imagens e arquivos de até 8 MB</span></div></div>
+      <div id="dropHint" class="drop-hint hidden"><div><svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg><b>Solte para enviar no chat</b><span>Imagens e arquivos de até 1 GB</span></div></div>
     </section>
 
     <!-- Sala de transmissão -->
@@ -443,6 +443,7 @@
 
 <script src="node_modules/peerjs/dist/peerjs.min.js"></script>
 <script src="auth-bundle.js"></script>
+<script src="big-transfer.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

@@ -11,12 +11,14 @@
 //     channels/{cid}               -> { name, type: 'text' | 'stream', pos }
 //       messages/{mid}             -> { uid, name, text, at, att?, r? }   att = anexo; r = reações {uid: [emoji]}
 //     files/{fid}                  -> { uid, chunks }   anexo guardado em pedaços: files/{fid}/chunks/{0..n} -> { d }
+//                                     (arquivo grande: só a ficha, sem pedaços — ele vai direto do PC de quem mandou)
 //     rooms/{cid}                  -> { people: [{uid, name, live}], at, by }   quem está em cada sala
 //   dms/{uidA_uidB}                -> { uids, names, via, at, last, read }   mensagem privada (mesmas messages/ e files/)
 //   pings/{uid}/items/{pid}        -> { from, name, gid, cid, ch, text, at }   alguém me marcou (@nick) num canal
 // As regras de segurança (coladas no console do Firebase) só deixam cada um mexer na própria conta
 // e só o dono do grupo mexer nos canais.
 
+import { addNote, directFromDb, directToDb, dropNote } from './direct-att.js';
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -228,6 +230,7 @@ function groupFrom(snap) {
 }
 const THUMB_RE = /^data:image\/(webp|jpeg|png|gif);base64,[A-Za-z0-9+/=]+$/;
 // Anexo de uma mensagem: { kind: 'image' | 'file', name, size, mime, fid, chunks (+ w, h, thumb nas imagens) }
+// ou arquivo grande, que vai direto do PC de quem mandou: { kind: 'direct', name, size, peer, sha, fid, chunks: 1 }
 function attFrom(a) {
   if (!a || typeof a !== 'object' || typeof a.fid !== 'string' || !a.fid) return null;
   const chunks = Number(a.chunks) || 0;
@@ -239,6 +242,8 @@ function attFrom(a) {
   if (a.kind === 'image' && typeof a.thumb === 'string' && THUMB_RE.test(a.thumb)) {
     return { kind: 'image', ...base, w: Number(a.w) || 0, h: Number(a.h) || 0, thumb: a.thumb };
   }
+  const direct = a.kind === 'file' && directFromDb(a.mime);
+  if (direct) return { kind: 'direct', name: base.name, fid: base.fid, chunks: 1, ...direct };
   if (a.kind === 'file') return { kind: 'file', ...base };
   return null;
 }
@@ -256,8 +261,10 @@ function reactsFrom(r) {
 }
 function messageFrom(snap) {
   const d = snap.data({ serverTimestamps: 'estimate' });
+  const att = attFrom(d.att);
   return {
-    id: snap.id, uid: d.uid || '', name: d.name || '', text: d.text || '', att: attFrom(d.att), r: reactsFrom(d.r),
+    id: snap.id, uid: d.uid || '', name: d.name || '', att, r: reactsFrom(d.r),
+    text: att && att.kind === 'direct' ? dropNote(d.text) : d.text || '',
     at: millis(d.at) || Date.now(), pending: snap.metadata.hasPendingWrites, cursor: snap,
   };
 }
@@ -482,7 +489,12 @@ const Chat = {
     const text = String(raw || '').replace(/\r\n/g, '\n').trim().slice(0, 2000);
     if (!text && !att) return;
     const data = { uid, name: nick, text, at: serverTimestamp() };
-    if (att) data.att = att;
+    if (att && att.kind === 'direct') {
+      data.att = directToDb(att);
+      data.text = addNote(text, att.size);   // recado que só as versões antigas mostram
+    } else if (att) {
+      data.att = att;
+    }
     if (!t.did) {
       await addDoc(chatMsgs(t), data);
       return;
@@ -521,6 +533,13 @@ const Chat = {
       if (onProgress) onProgress((i + 1) / parts.length);
     }
     return { fid: ref.id, chunks: parts.length };
+  },
+  // Arquivo grande: guarda só a ficha (assim qualquer versão consegue apagar a mensagem depois).
+  async announce(t) {
+    const { uid } = whoAmI();
+    const ref = doc(chatFiles(t));
+    await setDoc(ref, { uid, chunks: 1 });
+    return { fid: ref.id };
   },
   // Baixa um anexo: devolve os pedaços em base64, na ordem.
   async download(t, att, onProgress) {

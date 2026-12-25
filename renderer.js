@@ -38,6 +38,7 @@ const ICON = {
   popout: '<path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   file:   '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   hash:   '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
   plus:   '<path d="M12 5v14M5 12h14"/>',
   more:   '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
@@ -376,10 +377,10 @@ function relayServers() {
   return RELAY.loading.then((servers) => servers || STUN_ONLY);
 }
 
-async function openPeer(id) {
+async function openPeer(id, extra) {
   const iceServers = await relayServers();
   return new Promise((resolve, reject) => {
-    const peer = new Peer(id, { debug: 1, config: { iceServers } });
+    const peer = new Peer(id, { debug: 1, config: { iceServers }, ...extra });
     let opened = false;
     const timer = setTimeout(() => {
       if (!opened) { peer.destroy(); reject({ type: 'timeout' }); }
@@ -2676,6 +2677,7 @@ function startGroups(uid) {
   G.uid = uid;
   startDms();
   startPings();
+  bigStart(uid);
   G.unsub = GAPI().watchGroups(onGroups, (err) => {
     G.ready = true;
     G.error = groupErr(err, 'Não consegui carregar seus grupos');
@@ -2689,6 +2691,7 @@ function stopGroups() {
   stopMessages();
   stopDms();
   stopPings();
+  bigStop();
   Object.assign(G, { uid: '', list: new Map(), ready: false, unsub: null, error: '', goneOk: new Set(), synced: new Set(), wantGid: '', dm: '', wantDm: '' });
 }
 // Para de ouvir o grupo aberto.
@@ -3210,7 +3213,9 @@ async function memberOk(gid, uid) {
 // M.t = { gid, cid } (canal de texto) ou { did } (mensagem privada).
 const chatKey = (t) => (!t ? '' : t.did ? `d:${t.did}` : `g:${t.gid}:${t.cid}`);
 const CHAT = () => window.SPAuth.chat;
-const FILE_MAX = 8 * 1024 * 1024;   // anexos de até 8 MB (ficam no banco gratuito do Firebase)
+// Até 8 MB o anexo fica guardado no banco gratuito do Firebase. Maior que isso (até 1 GB), vai direto do PC
+// de quem mandou para o de quem baixa (big-transfer.js).
+const FILE_MAX = 8 * 1024 * 1024;
 
 function openChat(cid, focus) {
   const ch = (G.channels || []).find((c) => c.id === cid && c.type === 'text');
@@ -3303,7 +3308,15 @@ const timeLabel = (at) => new Date(at).toLocaleTimeString('pt-BR', { hour: '2-di
 function sizeLabel(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toFixed(bytes < 100 * 1024 * 1024 ? 1 : 0).replace('.', ',')} MB`;
+  return `${String(Number((bytes / 1024 ** 3).toFixed(2))).replace('.', ',')} GB`;   // 1 GB · 1,3 GB · 1,04 GB
+}
+// O nome cabe em 120 letras sem perder o final (.zip, .mp4…).
+function shortName(raw) {
+  const name = String(raw || '').trim() || 'arquivo';
+  if (name.length <= 120) return name;
+  const ext = (/\.[^.\s]{1,10}$/.exec(name) || [''])[0];
+  return name.slice(0, 120 - ext.length) + ext;
 }
 
 function chatNote(text) {
@@ -3528,6 +3541,7 @@ function attEl(m) {
     b.onclick = () => openViewer(m);
     return b;
   }
+  if (a.kind === 'direct') return bigEl(m);
   const box = document.createElement('div');
   box.className = 'mfile';
   box.innerHTML = `${svg(ICON.file, 28)}<div class="mf-text"><b></b><small></small></div>`;
@@ -3610,7 +3624,7 @@ function closeViewer() {
 }
 
 // Anexos esperando para ir junto com a próxima mensagem.
-let tray = [];   // { file, kind: 'image' | 'file', preview, state: 'ready' | 'sending' | 'error', progress }
+let tray = [];   // { file, kind: 'image' | 'file' | 'big', preview, state: 'ready' | 'sending' | 'error', progress }
 let sendingChat = false;
 function clearTray() {
   tray = [];
@@ -3620,11 +3634,14 @@ async function addFiles(list) {
   if (!M.t) return;
   for (const file of [...list]) {
     if (tray.length >= 10) { toast('Dá para mandar até 10 anexos de uma vez.', 'warn'); break; }
-    const image = /^image\/(png|jpeg|webp|gif|bmp)$/.test(file.type);
-    if (!file.size) { toast(`“${file.name}” está vazio.`, 'warn'); continue; }
-    if (!image && file.size > FILE_MAX) { toast(`“${file.name}” tem ${sizeLabel(file.size)} — o máximo é 8 MB.`, 'err', 6000); continue; }
-    if (image && file.size > 40 * 1024 * 1024) { toast(`A imagem “${file.name}” é grande demais.`, 'err'); continue; }
-    const item = { file, kind: image ? 'image' : 'file', preview: '', state: 'ready', progress: 0 };
+    // A imagem vai reduzida para o chat; uma enorme (mais de 40 MB) vai como arquivo, do jeito que está.
+    const image = /^image\/(png|jpeg|webp|gif|bmp)$/.test(file.type) && file.size <= 40 * 1024 * 1024;
+    if (!file.size) { toast(`“${file.name}” está vazio ou é uma pasta. Para mandar uma pasta, compacte em .zip.`, 'warn', 6000); continue; }
+    if (file.size > (bigOn() ? BIG_MAX : 40 * 1024 * 1024) || (!image && !bigOn() && file.size > FILE_MAX)) {
+      toast(`“${file.name}” tem ${sizeLabel(file.size)} — o máximo é ${bigOn() ? '1 GB' : '8 MB'}.`, 'err', 6000);
+      continue;
+    }
+    const item = { file, kind: image ? 'image' : file.size > FILE_MAX ? 'big' : 'file', preview: '', state: 'ready', progress: 0 };
     tray.push(item);
     if (image) {
       makeThumb(file, 160, 0.7).then((url) => { item.preview = url; renderTray(); }).catch(() => {});
@@ -3656,7 +3673,8 @@ function renderTray() {
     nm.title = nm.textContent;
     const sz = document.createElement('div');
     sz.className = 'att-size';
-    sz.textContent = item.state === 'sending' ? `Enviando ${Math.round(item.progress * 100)}%…`
+    if (item.kind === 'big') sz.title = 'Vai direto do seu PC para o de quem baixar';
+    sz.textContent = item.state === 'sending' ? `${item.kind === 'big' ? 'Preparando' : 'Enviando'} ${Math.round(item.progress * 100)}%…`
       : item.state === 'error' ? 'Não foi — tente de novo' : sizeLabel(item.file.size);
     chip.append(th, nm, sz);
     if (item.state === 'sending') {
@@ -3760,10 +3778,19 @@ async function sendAttachment(t, item, caption) {
     const name = (mime === 'image/gif' ? `${base}.gif` : `${base}.webp`).slice(0, 120);
     const up = await CHAT().upload(t, await fileParts(full), onProgress);
     att = { kind: 'image', name, size: full.size, mime, w, h, thumb, ...up };
+  } else if (item.kind === 'big') {
+    att = await bigPrepare(t, item, onProgress);
+    try {
+      await CHAT().send(t, caption, att);
+    } catch (err) {
+      bigUnshare(att.fid);
+      throw err;
+    }
+    return;
   } else {
     const up = await CHAT().upload(t, await fileParts(file), onProgress);
     att = {
-      kind: 'file', name: (file.name || 'arquivo').slice(0, 120), size: file.size,
+      kind: 'file', name: shortName(file.name), size: file.size,
       mime: (file.type || '').slice(0, 100), ...up,
     };
   }
@@ -3850,6 +3877,7 @@ async function deleteMessage(m, now) {
   }
   try {
     await CHAT().remove(t, m);
+    if (m.att && m.att.kind === 'direct') bigUnshare(m.att.fid);
     if (M.t === t) {
       M.older = M.older.filter((x) => x.id !== m.id);
       renderMessages();
@@ -5130,6 +5158,7 @@ function presenceOf(uid) {
       if (st) PR.map.set(uid, st);
       else if (err && err.code === 'permission-denied') PR.denied = true;
       renderMembersSoon();
+      bigPresence(uid);
     }));
   }
   return PR.map.get(uid) || null;
@@ -5726,7 +5755,8 @@ if (IS_APP) {
     $('updateBar').classList.remove('hidden');
   });
 }
-$('updateBtn').onclick = () => {
+$('updateBtn').onclick = async () => {
+  if (!(await bigAskStop('Reiniciar para atualizar?', 'Reiniciar mesmo assim'))) return;
   if (S.peer || S.group) leaveRoom();
   goOffline(1000).then(() => window.tav.restartToUpdate());
 };
@@ -5738,6 +5768,7 @@ $('updateLater').onclick = () => {
 window.addEventListener('pagehide', () => {
   stopHosting();
   try { if (S.peer) S.peer.destroy(); } catch {}
+  bigStop();
 });
 
 // Abre pela conta: se já entrou antes, vai direto pra tela inicial.

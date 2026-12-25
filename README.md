@@ -34,7 +34,7 @@ Tudo em Configurações → **Transmissão**:
 
 Só quem criou o grupo cria, renomeia e apaga canais e salas, e troca o nome e a foto do grupo.
 
-Na direita fica a lista de membros do grupo (online e offline, e em que sala cada um está). Clicando em alguém dá pra mandar uma **mensagem privada** — as conversas privadas ficam no **Início** (o logo no canto de cima). No chat dá pra mandar links, imagens e arquivos de até 8 MB (botão **+**, colar ou arrastar). Na engrenagem → **Perfil** você troca sua foto e escolhe um efeito animado para o seu nome.
+Na direita fica a lista de membros do grupo (online e offline, e em que sala cada um está). Clicando em alguém dá pra mandar uma **mensagem privada** — as conversas privadas ficam no **Início** (o logo no canto de cima). No chat dá pra mandar links, imagens e arquivos de até **1 GB** (botão **+**, colar ou arrastar). Acima de 8 MB o arquivo não passa pela nuvem: vai direto do seu PC para o de quem baixar, então deixe o ScreenPLAY aberto até baixarem. Se cair no meio, continua de onde parou. Na engrenagem → **Perfil** você troca sua foto e escolhe um efeito animado para o seu nome.
 
 A imagem vai direto de um PC para o outro (WebRTC). Para os PCs se encontrarem é usado o servidor público gratuito do [PeerJS](https://peerjs.com/). As mensagens dos canais de texto ficam no Firebase.
 

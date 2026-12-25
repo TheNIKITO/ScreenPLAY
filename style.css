@@ -596,6 +596,10 @@ select:disabled, input:disabled { opacity: .55; }
 .mf-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .mf-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .mf-text small { font-size: 12px; color: var(--muted); }
+.mfile.big { width: min(480px, 100%); }
+.mfile .btn { flex: none; }
+.mf-bar { height: 4px; margin-top: 7px; overflow: hidden; border-radius: 2px; background: var(--line-2); }
+.mf-bar i { display: block; width: 0; height: 100%; background: var(--text); transition: width .25s; }
 .att-tray { display: flex; gap: 10px; margin-bottom: 8px; padding: 12px; overflow-x: auto; border-radius: 12px; background: var(--panel-2); }
 .att-chip { position: relative; width: 150px; flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 10px; background: var(--panel-3); }
 .att-thumb { height: 84px; display: grid; place-items: center; overflow: hidden; border-radius: 6px; background: var(--bg); color: var(--muted); }

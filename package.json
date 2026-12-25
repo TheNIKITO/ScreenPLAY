@@ -1,7 +1,7 @@
 {
   "name": "screenplay",
   "productName": "ScreenPLAY",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Transmita a tela do PC para seus amigos, com ou sem som (sem microfone).",
   "main": "main.js",
   "author": "ScreenPLAY",
@@ -34,6 +34,8 @@
       "index.html",
       "style.css",
       "renderer.js",
+      "big-files.js",
+      "big-transfer.js",
       "splash.html",
       "splash.js",
       "pcm-worklet.js",

@@ -8,6 +8,7 @@ const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const presence = require('./discord');
 const { linkPreview } = require('./link-preview');
+const bigFiles = require('./big-files');
 
 // Permite abrir duas cópias separadas no mesmo PC (útil para testar): TAV_PROFILE=b
 if (process.env.TAV_PROFILE) {
@@ -277,10 +278,30 @@ function createMain() {
   });
   // Antes de fechar, a página avisa os amigos que você ficou offline (espera no máximo 1,5 s).
   let closeAsked = false;
+  let askedAt = 0;        // perguntei "fechar mesmo assim?" (arquivo grande no meio do caminho)
+  let closeAnyway = false;
+  ipcMain.on('tav:close-answer', (_e, yes) => {
+    askedAt = 0;
+    if (!yes || !mainWin || mainWin.isDestroyed()) return;
+    closeAnyway = true;
+    mainWin.close();
+  });
   mainWin.on('close', (e) => {
     if (allowClose || mainWin.webContents.isDestroyed()) return;
     e.preventDefault();
     if (closeAsked) return;
+    // Alguém baixando de mim (ou eu baixando): pergunta antes. Clicar no X de novo fecha, mesmo se a página travou.
+    if (bigFiles.busy() && !closeAnyway && !(askedAt && Date.now() - askedAt > 1500)) {
+      if (!askedAt) {
+        askedAt = Date.now();
+        if (!HIDDEN) {
+          if (mainWin.isMinimized()) mainWin.restore();
+          mainWin.focus();
+        }
+        mainWin.webContents.send('tav:close-ask');
+      }
+      return;
+    }
     closeAsked = true;
     mainWin.hide();   // some na hora; a despedida acontece por trás
     mainWin.webContents.send('tav:closing');
@@ -489,7 +510,9 @@ async function hardwareInfo() {
   return hardwareCache;
 }
 
+const pageWindow = () => (mainWin && !mainWin.isDestroyed() ? mainWin : undefined);
 function registerIpc() {
+  bigFiles.register(pageWindow);
   ipcMain.handle('tav:version', () => app.getVersion());
   ipcMain.handle('tav:hardware', () => hardwareInfo());
   ipcMain.handle('tav:settings-get', () => getAppSettings());
@@ -534,9 +557,7 @@ function registerIpc() {
   ipcMain.handle('tav:link-preview', (_e, raw) => linkPreview(String(raw || '')));
   // Salvar um anexo do chat: pergunta onde (começa em Downloads) e grava.
   ipcMain.handle('tav:save-file', async (_e, name, data) => {
-    const safe = path.basename(String(name || 'arquivo')).replace(/[<>:"|?*\u0000-\u001f]/g, '_').trim().slice(0, 150) || 'arquivo';
-    const win = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), safe) });
+    const r = await dialog.showSaveDialog(pageWindow(), { defaultPath: path.join(app.getPath('downloads'), bigFiles.safeName(name)) });
     if (r.canceled || !r.filePath) return null;
     await fs.promises.writeFile(r.filePath, Buffer.from(data));
     return r.filePath;

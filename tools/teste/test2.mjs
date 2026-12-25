@@ -29,7 +29,7 @@ try {
   await b.until('S.entered && S.view.size === 2', 45000, 'Bia entrou');
 
   // ---- tela inteira (como antes) ----
-  await a.eval(`store('tav-pick-kind', 'screen'); store('tav-audio', '0'); startShare(); true`);
+  await a.eval(`store('tav-pick-kind', 'screen'); store('tav-pick-all', '0'); store('tav-audio', '0'); startShare(); true`);
   await a.until(`picker && picker.picked.length && !$('pickGo').disabled`, 15000, 'seletor de telas carregou');
   const scr = await a.eval(`({ tab: document.querySelector('#picker .tab.active').dataset.kind, cards: document.querySelectorAll('#srcGrid .src').length, cam: !!CAM.stream, camHidden: $('camPick').classList.contains('hidden') })`);
   ok('seletor abre em "Tela inteira" com as telas e sem ligar a câmera', scr.tab === 'screen' && scr.cards > 0 && !scr.cam && scr.camHidden, JSON.stringify(scr));
