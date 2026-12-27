@@ -1,0 +1,5 @@
+# Compilação e cópias de teste: nada disso vai para o GitHub.
+/target
+/pronto
+*.exe
+*.pdb

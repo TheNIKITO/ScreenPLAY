@@ -1,0 +1,61 @@
+[package]
+name = "screenplay"
+version = "3.0.0"
+edition = "2024"
+description = "ScreenPLAY"
+publish = false
+
+# O instalador (src/setup.rs) copia este arquivo como ScreenPLAY.exe.
+[[bin]]
+name = "screenplay-rust"
+path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"
+
+[features]
+# Só para os meus testes: contas de mentira, servidor de mentira e controle por fora. Nunca vai na versão dos amigos.
+teste = []
+
+[dependencies]
+str0m = { version = "0.26.0", default-features = false, features = ["wincrypto"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "native-tls"] }
+native-tls = { version = "0.2", features = ["alpn"] }
+tokio-native-tls = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde_json = "1"
+h2 = "0.4"
+http = "1"
+bytes = "1"
+if-addrs = "0.15"
+socket2 = "0.6"
+opusic-sys = "0.7"
+windows-core = "0.62"
+windows = { version = "0.62.2", features = [
+  "Foundation", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11",
+  "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_MediaFoundation", "Win32_Media_Multimedia",
+  "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader",
+  "Win32_System_Ole", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant",
+  "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Imaging", "Win32_Graphics_Imaging_D2D", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Power",
+  "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_UI_Controls", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-numerics = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Teste do dia a dia: compila rápido, mas com as contas de vídeo e criptografia otimizadas.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

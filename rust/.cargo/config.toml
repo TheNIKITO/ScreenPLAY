@@ -1,0 +1,7 @@
+# A biblioteca de som (Opus) é em C: usa o cmake que vem com o Visual Studio 2022.
+[env]
+CMAKE = { value = "C:/Program Files/Microsoft Visual Studio/2022/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe", force = false }
+
+# Tudo dentro do .exe: roda em qualquer Windows 10/11, sem instalar pacote da Microsoft.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

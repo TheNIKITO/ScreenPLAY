@@ -40,15 +40,13 @@ A imagem vai direto de um PC para o outro (WebRTC). Para os PCs se encontrarem �
 
 ## Para desenvolver
 
+A partir da 3.0.0 o ScreenPLAY é um programa nativo em **Rust**, na pasta [`rust/`](rust/). Antes era Electron: o código da 2.1.0 continua na raiz, porque os testes usam as duas versões juntas.
+
 ```bash
-npm install
-npx install-electron
-npm run build:audio   # compila native/ScreenPLAYAudio.exe (som app por app, sem o Discord)
-npm run build:auth    # empacota src/auth-entry.js (contas no Firebase) em auth-bundle.js
-npm start             # roda o app
-npm run dist          # gera o instalador em dist/ (já compila o ScreenPLAYAudio.exe)
+cd rust
+cargo build --release   # o .exe em target/release é o app e também o instalador
 ```
 
-Para lançar uma versão nova: aumente `version` no `package.json`, rode `npm run dist` e publique um release `vX.Y.Z` com `ScreenPLAY-Setup-X.Y.Z.exe`, o `.blockmap` e o `latest.yml` de `dist/`. Os apps instalados pegam a versão nova sozinhos.
+Como lançar uma versão e rodar os testes: [`rust/NOTAS.md`](rust/NOTAS.md). Os apps instalados pegam a versão nova sozinhos.
 
 Contas e grupos: login com e-mail e senha no Firebase (projeto `screenplay-77fc4`); grupos, canais e mensagens no Firestore. As regras de segurança ficam em `firestore.rules` — cole no console do Firebase (Firestore → Regras) sempre que mudarem.
