@@ -14,7 +14,7 @@ use windows::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Source { Screen(isize), Window(isize), /** uma `camera::Camera` já aberta (o número dela) */ Camera(u32) }
+pub enum Source { Screen(isize), Window(isize), /** uma `camera::Camera` já aberta (o número dela) */ Camera(u32), /** só o som deste programa (pid), com um cartão parado no lugar da imagem */ Sound(u32) }
 
 #[derive(Clone, Debug)]
 pub struct Screen { pub handle: isize, pub rect: RECT, pub primary: bool, pub device: String }
@@ -69,7 +69,7 @@ impl Capture {
             let item: GraphicsCaptureItem = match source {
                 Source::Screen(m) => interop.CreateForMonitor(HMONITOR(m as _))?,
                 Source::Window(w) => interop.CreateForWindow(HWND(w as _))?,
-                Source::Camera(_) => return Err(windows::Win32::Foundation::E_INVALIDARG.into()),   // essa é com a `camera::Tap`
+                Source::Camera(_) | Source::Sound(_) => return Err(windows::Win32::Foundation::E_INVALIDARG.into()),   // essas são com a `camera::Tap` e o `program::Poster`
             };
             let device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&gpu.dev.cast::<IDXGIDevice>()?)?.cast()?;
             let size = item.Size()?;

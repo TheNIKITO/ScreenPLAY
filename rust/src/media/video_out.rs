@@ -1,7 +1,7 @@
 //! Transmissão de um monitor ou janela: captura → converte na placa → codifica → entrega.
 //! Cada "camada" é um codificador: normalmente uma só serve para todos que assistem. Só abre outra
 //! se alguém tem internet bem mais lenta ou não consegue abrir HEVC.
-use super::{camera, capture::{Capture, Source}, encode::Encoder, gpu::{self, Gpu, Scaler}, present::{Presenter, Slot}};
+use super::{camera, capture::{Capture, Source}, encode::Encoder, gpu::{self, Gpu, Scaler}, present::{Presenter, Slot}, program::Poster};
 use crate::net::rtc::{Codec, VideoFrame};
 use std::{
     collections::HashMap,
@@ -93,22 +93,23 @@ impl Drop for VideoOut {
 
 struct Layer { enc: Encoder, at: Instant }
 
-/// De onde vêm as imagens: da tela ou da câmera.
-enum Eye { Screen(Capture), Cam(camera::Tap) }
+/// De onde vêm as imagens: da tela, da câmera, ou o cartão de quem manda só o áudio.
+enum Eye { Screen(Capture), Cam(camera::Tap), Card(Poster) }
 struct Look { tex: ID3D11Texture2D, size: (u32, u32), at: Instant, space: DXGI_COLOR_SPACE_TYPE, /** segura a imagem até acabar de usar */ _hold: Hold }
 #[allow(dead_code)]
-enum Hold { Screen(super::capture::Grab), Cam(Arc<camera::Shot>) }
+enum Hold { Screen(super::capture::Grab), Cam(Arc<camera::Shot>), Nothing }
 impl Eye {
     fn open(gpu: &Gpu, source: Source, fps: u32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Eye> {
-        Ok(match source { Source::Camera(n) => Eye::Cam(camera::Tap::new(camera::find(n).ok_or(windows::core::Error::from(E_FAIL))?, wake)), s => Eye::Screen(Capture::start(gpu, s, fps, wake)?) })
+        Ok(match source { Source::Camera(n) => Eye::Cam(camera::Tap::new(camera::find(n).ok_or(windows::core::Error::from(E_FAIL))?, wake)), Source::Sound(pid) => { let p = Poster::new(gpu, pid)?; wake(); Eye::Card(p) } s => Eye::Screen(Capture::start(gpu, s, fps, wake)?) })
     }
     fn take(&mut self) -> Option<Look> {
         match self {
             Eye::Screen(c) => c.take().map(|g| Look { tex: g.tex.clone(), size: g.size, at: g.at, space: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, _hold: Hold::Screen(g) }),
             Eye::Cam(c) => c.take().map(|s| Look { tex: s.tex.clone(), size: s.size, at: s.at, space: s.space, _hold: Hold::Cam(s) }),
+            Eye::Card(c) => c.take().map(|tex| Look { tex, size: super::program::SIZE, at: Instant::now(), space: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, _hold: Hold::Nothing }),
         }
     }
-    fn gone(&self) -> bool { match self { Eye::Screen(c) => c.gone(), Eye::Cam(c) => c.gone() } }
+    fn gone(&self) -> bool { match self { Eye::Screen(c) => c.gone(), Eye::Cam(c) => c.gone(), Eye::Card(c) => c.gone() } }
 }
 
 /// Tamanho do vídeo: cabe na qualidade escolhida, sem aumentar, com lados pares.
@@ -139,6 +140,7 @@ fn run(sh: &Arc<Shared>, track: usize, source: Source, q: Quality, out: OnFrame,
     let mut fails = 0;
     let mut broke = 0;                        // quantas vezes o codificador da placa caiu no meio
     let mut show = preview.map(|s| Presenter::new(&gpu, &s, PREVIEW));
+    let mut card = if matches!(source, Source::Sound(_)) { 2 } else { 0 };   // o cartão é uma imagem só: mostra mais duas vezes, para os dois lados da superfície ficarem prontos
     let (mut shown, mut stale) = (t0, false); // prévia: quando mostrei e se já tem imagem mais nova
     let mut calm = t0;                        // sem ninguém assistindo, só olha a tela de novo nesta hora
     let mut odd = false;                      // a camada lenta leva um quadro sim, um não
@@ -210,7 +212,8 @@ fn run(sh: &Arc<Shared>, track: usize, source: Source, q: Quality, out: OnFrame,
 
         let (tex, at) = last.as_ref().unwrap();
         if let Some(p) = show.as_mut().filter(|_| stale && shown.elapsed() >= every.mul_f32(0.9)) {
-            (shown, stale) = (Instant::now(), false);
+            (shown, stale) = (Instant::now(), card > 0);
+            card = card.max(1) - 1;
             if let Err(e) = p.show(tex, 0, size) { crate::log(&format!("[tela{track}] prévia: {e}")); show = None; }
         }
         sent = Instant::now();

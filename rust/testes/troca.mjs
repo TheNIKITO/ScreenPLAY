@@ -37,8 +37,8 @@ const web = http.createServer((q, r) => {
   r.writeHead(200, { 'content-length': b.length }); r.end(b);
 }).listen(W, '127.0.0.1');
 const lança = (versao) => {   // troca a versão dentro do programa (mesmo tamanho): só para o teste
-  let b = fs.readFileSync(EXE); const de = Buffer.from('SPVERSAO=3.0.0'), para = Buffer.from(`SPVERSAO=${versao}`);
-  if (versao !== '3.0.0') for (let i = b.indexOf(de); i >= 0; i = b.indexOf(de, i + 14)) para.copy(b, i);
+  let b = fs.readFileSync(EXE); const de = Buffer.from('SPVERSAO=3.1.0'), para = Buffer.from(`SPVERSAO=${versao}`);
+  if (versao !== '3.1.0') for (let i = b.indexOf(de); i >= 0; i = b.indexOf(de, i + 14)) para.copy(b, i);
   const sha = crypto.createHash('sha512').update(b).digest('base64'), nome = `ScreenPLAY-Setup-${versao}.exe`;
   oferta = { versao, bytes: b, yml: `version: ${versao}\nfiles:\n  - url: ${nome}\n    sha512: ${sha}\n    size: ${b.length}\npath: ${nome}\nsha512: ${sha}\nreleaseDate: '2026-12-27T20:00:00.000Z'\n` };
 };
@@ -74,7 +74,7 @@ try {
   await p.send('Browser.close').catch(() => {}); await ate(() => !vivos().length, 10000); mata();
 
   // ---- 2) abre de novo com a versão nova publicada: ela se troca sozinha ----
-  lança('3.0.0'); pedidos = [];
+  lança('3.1.0'); pedidos = [];
   const t0 = Date.now(); spawn(exe, ['--mute-audio'], { env, stdio: 'ignore' });
   const la = await ate(async () => (await nomes(C)).includes('geral') || null, 60000);
   ok('a 2.1.0 baixou, instalou e reabriu em Rust, já dentro da conta', la, `${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -85,7 +85,7 @@ try {
   await ate(() => fs.readdirSync(app).length === 2, 10000);
   ok('ficou só o necessário na pasta', fs.readdirSync(app).sort().join() === 'ScreenPLAY.exe,minhas notas.txt', fs.readdirSync(app).join(', '));
   const U = `${REG}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\c4e9fe9e-d20b-5853-b961-07028c367102`;
-  ok('aparece em Aplicativos do Windows', valor(U, 'DisplayVersion') === '3.0.0' && /--desinstalar$/.test(valor(U, 'UninstallString') ?? ''), valor(U, 'UninstallString'));
+  ok('aparece em Aplicativos do Windows', valor(U, 'DisplayVersion') === '3.1.0' && /--desinstalar$/.test(valor(U, 'UninstallString') ?? ''), valor(U, 'UninstallString'));
   ok('não recria o atalho que a pessoa apagou da área de trabalho', !fs.existsSync(path.join(raiz, 'Desktop', 'ScreenPLAY.lnk')));
   ok('uma cópia só aberta', vivos().length === 1, vivos().join());
 
@@ -93,24 +93,24 @@ try {
 
   // ---- 3) o Rust se atualiza: em segundo plano, "Reiniciar agora" ----
   const clica = async (l) => { await pede(C, { cmd: 'focus' }); const tem = await ate(async () => (await nomes(C)).includes(l), 6000); if (!tem) throw new Error(`sem "${l}": ${(await nomes(C)).join(' | ').slice(0, 500)}`); const r = await pede(C, { cmd: 'click', label: l }); await espera(150); return r; };
-  estraga = true; lança('3.0.1');
+  estraga = true; lança('3.1.1');
   await clica('Configurações'); await clica('Sobre'); await clica('Procurar agora');
   await ate(() => /não baixou/.test(leia(path.join(dados, 'registro.txt'))), 15000);
-  ok('arquivo estragado no caminho é recusado', /veio diferente do publicado/.test(leia(path.join(dados, 'registro.txt'))) && !(await nomes(C)).includes('Versão 3.0.1 pronta!'));
+  ok('arquivo estragado no caminho é recusado', /veio diferente do publicado/.test(leia(path.join(dados, 'registro.txt'))) && !(await nomes(C)).includes('Versão 3.1.1 pronta!'));
   estraga = false; await clica('Procurar agora');
-  ok('avisa quando a nova está pronta', await ate(async () => (await nomes(C)).includes('Versão 3.0.1 pronta!'), 20000));
+  ok('avisa quando a nova está pronta', await ate(async () => (await nomes(C)).includes('Versão 3.1.1 pronta!'), 20000));
   await pede(C, { cmd: 'shot', path: path.join(raiz, 'aviso.png').replace(/\\/g, '/') }); if (process.argv[2]) fs.copyFileSync(path.join(raiz, 'aviso.png'), process.argv[2]);
   const t1 = Date.now(); await clica('Reiniciar agora');
-  ok('reinicia na 3.0.1, na mesma conta', await ate(async () => valor(U, 'DisplayVersion') === '3.0.1' && (await nomes(C)).includes('geral'), 30000), `${((Date.now() - t1) / 1000).toFixed(1)} s`);
+  ok('reinicia na 3.1.1, na mesma conta', await ate(async () => valor(U, 'DisplayVersion') === '3.1.1' && (await nomes(C)).includes('geral'), 30000), `${((Date.now() - t1) / 1000).toFixed(1)} s`);
 
   // ---- 4) baixada e fechou no X: a próxima já é a nova; e fechou de repente: entra ao abrir ----
-  lança('3.0.2'); await clica('Configurações'); await clica('Sobre'); await clica('Procurar agora'); await ate(async () => (await nomes(C)).includes('Versão 3.0.2 pronta!'), 20000);
+  lança('3.1.2'); await clica('Configurações'); await clica('Sobre'); await clica('Procurar agora'); await ate(async () => (await nomes(C)).includes('Versão 3.1.2 pronta!'), 20000);
   mata(); await ate(() => !vivos().length);
   spawn(exe, [], { env, stdio: 'ignore' });
-  ok('fechou de repente com a nova baixada: entra ao abrir', await ate(async () => valor(U, 'DisplayVersion') === '3.0.2' && (await nomes(C)).includes('geral'), 30000));
-  lança('3.0.3'); await clica('Configurações'); await clica('Sobre'); await clica('Procurar agora'); await ate(async () => (await nomes(C)).includes('Versão 3.0.3 pronta!'), 20000);
+  ok('fechou de repente com a nova baixada: entra ao abrir', await ate(async () => valor(U, 'DisplayVersion') === '3.1.2' && (await nomes(C)).includes('geral'), 30000));
+  lança('3.1.3'); await clica('Configurações'); await clica('Sobre'); await clica('Procurar agora'); await ate(async () => (await nomes(C)).includes('Versão 3.1.3 pronta!'), 20000);
   await clica('Fechar'); 
-  ok('fechou no X: instala quieto e não reabre', await ate(async () => valor(U, 'DisplayVersion') === '3.0.3' && !vivos().length, 20000));
+  ok('fechou no X: instala quieto e não reabre', await ate(async () => valor(U, 'DisplayVersion') === '3.1.3' && !vivos().length, 20000));
 
   // ---- 5) sem internet abre normal; arquivo preso não estraga a instalação ----
   oferta = null; spawn(exe, [], { env, stdio: 'ignore' });
@@ -124,7 +124,7 @@ try {
   // ---- 6) desinstalar e instalar do zero, pelo nome do arquivo baixado ----
   spawnSync(exe, ['--desinstalar', '/S'], { env, windowsHide: true });
   ok('desinstala, mas deixa o arquivo da pessoa e a conta', await ate(() => !fs.existsSync(exe) && valor(U, 'DisplayName') === null, 15000) && fs.existsSync(path.join(app, 'minhas notas.txt')) && fs.existsSync(path.join(dados, 'conta.bin')));
-  const baixado = path.join(raiz, 'ScreenPLAY-Setup-3.0.0.exe'); fs.copyFileSync(EXE, baixado); fs.writeFileSync(`${baixado}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
+  const baixado = path.join(raiz, 'ScreenPLAY-Setup-3.1.0.exe'); fs.copyFileSync(EXE, baixado); fs.writeFileSync(`${baixado}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
   await espera(1500); spawn(baixado, [], { env, stdio: 'ignore' });
   ok('instala do zero com dois cliques e abre', await ate(async () => (await nomes(C)).includes('geral'), 20000));
   const lnk = path.join(raiz, 'Desktop', 'ScreenPLAY.lnk');

@@ -58,7 +58,7 @@ impl Demo {
         let mut people = vec![Person { pid: "eu".into(), uid: s(&c["uid"], "ua"), name: s(&c["eu"], "Ana"), ..Default::default() }];
         for (i, p) in c["pessoas"].as_array().into_iter().flatten().enumerate() {
             let n = p["telas"].as_array().map_or(0, |t| t.len());
-            people.push(Person { pid: s(&p["pid"], &s(&p["uid"], "?")), uid: s(&p["uid"], ""), name: s(&p["nome"], "Alguém"), sharing: n > 0, seq: p["seq"].as_u64().unwrap_or(1), audio: p["som"] == true, cam: p["cam"] == true, screens: n as u32, order: i as u64 + 1, ping: p["ping"].as_u64().map(|v| v as u32) });
+            people.push(Person { pid: s(&p["pid"], &s(&p["uid"], "?")), uid: s(&p["uid"], ""), name: s(&p["nome"], "Alguém"), sharing: n > 0, seq: p["seq"].as_u64().unwrap_or(1), audio: p["som"] == true, cam: p["cam"] == true, only: p["so"] == true, screens: n as u32, order: i as u64 + 1, ping: p["ping"].as_u64().map(|v| v as u32) });
         }
         (self.snap.people, self.snap.entered, self.snap.net, self.snap.net_ok) = (people, true, s(&c["net"], "Conectado"), c["ok"] != false);
         if self.snap.mine.is_some() { self.snap.people[0].sharing = true; }

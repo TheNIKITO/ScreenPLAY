@@ -1,6 +1,6 @@
-//! Escolher o que transmitir: um monitor, vários juntos, uma janela ou a câmera.
+//! Escolher o que transmitir: um monitor, vários juntos, uma janela, a câmera ou só o áudio de um programa.
 use super::*;
-use crate::{media::{audio_out, camera::{self, Camera, Dev, State}, capture::Source, present::Slot, sources::{self, Item}, video_out::Quality}, picture::Picture};
+use crate::{media::{audio_out, program, camera::{self, Camera, Dev, State}, capture::Source, present::Slot, sources::{self, Item}, video_out::Quality}, picture::Picture};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A aba da câmera. A prévia já é a câmera de verdade, na qualidade escolhida nas configurações; ao transmitir ela segue aberta.
@@ -8,7 +8,7 @@ struct Eye { cam: Arc<Camera>, slot: Arc<Slot>, cams: Option<Vec<Dev>>, mics: Ve
 #[derive(Default)]
 pub struct Picker {
     pub open: bool, was: bool, focused: bool,
-    windows: bool, eye: Option<Eye>, picked: Vec<Source>, items: Option<Vec<Item>>, pics: HashMap<Id, Picture>,
+    windows: bool, /** dos programas, só o áudio (anda junto com `windows`) */ only: bool, eye: Option<Eye>, picked: Vec<Source>, items: Option<Vec<Item>>, pics: HashMap<Id, Picture>,
     /// Muda a cada vez que abre: resposta de uma lista antiga é jogada fora.
     turn: u64,
     /// Testes: abre mesmo fora de uma sala.
@@ -17,13 +17,14 @@ pub struct Picker {
 const TIP: Font = txt(12.5).lh(1.5);
 const TIPS: [&str; 2] = ["A sua prévia aparece espelhada; quem assiste vê do jeito certo.", "Quer essa câmera no OBS também? Tire a webcam do OBS (ela não abre em dois programas) e, depois de transmitir, use o botão Link OBS da sua prévia como Fonte de navegador."];
 static TURN: AtomicU64 = AtomicU64::new(0);
-fn mini(s: Source) -> Id { match s { Source::Screen(h) => id(("miniatura da tela", h)), Source::Window(h) => id(("miniatura da janela", h)), Source::Camera(n) => id(("miniatura da câmera", n)) } }
+fn mini(s: Source) -> Id { match s { Source::Screen(h) => id(("miniatura da tela", h)), Source::Window(h) => id(("miniatura da janela", h)), Source::Camera(n) => id(("miniatura da câmera", n)), Source::Sound(n) => id(("miniatura do som", n)) } }
 fn icon(s: Source) -> Id { id((mini(s), "ícone")) }
 
 impl Picker {
     fn start(&mut self, c: &Core, ui: &Ui) {
         self.was = true;
-        self.windows = c.prefs.str("escolher.tipo") == "janela";
+        self.only = c.prefs.str("escolher.tipo") == "som";
+        self.windows = self.only || c.prefs.str("escolher.tipo") == "janela";
         if c.prefs.str("escolher.tipo") == "camera" { self.look(c, true); }
         self.list(c, ui);
     }
@@ -82,6 +83,13 @@ impl Picker {
         }
         let list: Vec<(Source, String)> = self.items.iter().flatten().filter(|i| self.picked.contains(&i.source)).map(|i| (i.source, if i.short.is_empty() { i.label.clone() } else { i.short.clone() })).collect();
         if list.is_empty() { return; }
+        if self.only {
+            let pid = match list[0].0 { Source::Window(h) => program::of(h), _ => 0 };
+            c.prefs.set("escolher.tipo", "som");
+            // O cartão parado não precisa de mais que isto: quase toda a internet fica para o som.
+            c.share(Share { sources: vec![(Source::Sound(pid), program::name(pid).unwrap_or_else(|| "O programa".into()))], quality: Quality { w: program::SIZE.0, h: program::SIZE.1, fps: 10 }, audio: true, camera: None });
+            return self.close();
+        }
         c.prefs.set("escolher.tipo", if self.windows { "janela" } else { "tela" });
         if !self.windows { c.prefs.set("escolher.todos", list.len() > 1); }
         let (h, fps) = c.quality();
@@ -145,7 +153,7 @@ impl Picker {
         self.focused = ui.focused;
         let t = ui.th;
         let eye = self.eye.is_some();
-        let items: Vec<Item> = if eye { vec![] } else { self.items.iter().flatten().filter(|i| i.screen() != self.windows).cloned().collect() };
+        let items: Vec<Item> = if eye { vec![] } else { self.items.iter().flatten().filter(|i| i.screen() != self.windows && (self.only || !i.min)).cloned().collect() };
         let many = !eye && !self.windows && items.len() > 1;
 
         // Tamanho da folha: o que a lista pede, até a altura da janela.
@@ -174,7 +182,7 @@ impl Picker {
         // Abas
         b.top(9.0);
         let f = txt(15.0).w(600);
-        let names = ["Tela inteira", "Uma janela", "Câmera"];
+        let names = ["Tela inteira", "Uma janela", "Câmera", "Só o áudio"];
         let ws: Vec<f32> = names.iter().map(|n| ui.width(n, f) + 32.0).collect();
         let bar = b.top(38.0);
         let mut x = rect(bar.x + 22.0, bar.y, ws.iter().sum::<f32>() + 8.0, 38.0);
@@ -183,18 +191,18 @@ impl Picker {
         for (i, n) in names.iter().enumerate() {
             let q = x.left(ws[i]);
             x.left(2.0);
-            let on = i == if eye { 2 } else { self.windows as usize };
+            let on = i == if eye { 2 } else if self.only { 3 } else { self.windows as usize };
             let p = ui.hit_as(id(("aba do seletor", i)), q, n);
             ui.hand(&p);
             if on { ui.g.fill(q, 8.0, t.panel3); }
             ui.label_mid(q, n, f, if on || p.hover { t.text } else { t.muted });
-            if p.click && !on { if i == 2 { self.look(c, true); } else { self.eye = None; } self.windows = i == 1; self.picked.clear(); if i == 0 { let all = c.prefs.flag("escolher.todos", false); self.usual(all); } ui.scroll_to(id("lista do seletor"), 0.0, false); }
+            if p.click && !on { if i == 2 { self.look(c, true); } else { self.eye = None; } (self.windows, self.only) = (i == 1 || i == 3, i == 3); self.picked.clear(); if i == 0 { let all = c.prefs.flag("escolher.todos", false); self.usual(all); } ui.scroll_to(id("lista do seletor"), 0.0, false); }
         }
 
         // Rodapé
         let mut foot = b.bottom(foot).pad(22.0, 14.0, 18.0, 16.0);
         let n = self.picked.len();
-        let text = if n > 1 { format!("Transmitir {n} monitores") } else { "Transmitir".into() };
+        let text = if n > 1 { format!("Transmitir {n} monitores") } else if self.only { "Transmitir áudio".into() } else { "Transmitir".into() };
         let bw = ui.button_w(&text, BtnOpt::default(), 15.0);
         let mut go = ui.button(id("começar"), foot.right(bw), &text, Btn::Primary, BtnOpt::default().off(if eye { !self.eye.as_ref().unwrap().cam.on() } else { n == 0 })).click;
         foot.right(8.0);
@@ -204,6 +212,7 @@ impl Picker {
         let sound = c.prefs.flag("som.pc", true);
         let note = if let Some(e) = &self.eye { match e.cam.state() { State::On { size, fps } => format!("Câmera {}×{} · {fps} fps · {} microfone", size.0, size.1, if self.mic(c).is_empty() { "sem" } else { "com" }), _ => String::new() } }
             else if n > 1 { format!("Os {n} monitores vão juntos numa transmissão só{}.", if sound { ", com o som do PC (sem o Discord)" } else { ", sem som" }) }
+            else if self.only { "Vai só o som deste programa (no navegador, o de todas as abas). Ninguém vê a janela.".into() }
             else if !sound { "Sem som.".into() } else if self.windows { "Com o som só deste app. O microfone não vai junto.".into() } else { "Com o som do PC, sem o Discord. O microfone não vai junto.".to_string() };
         ui.label(foot, &note, txt(13.0), t.muted);
 
@@ -238,6 +247,7 @@ impl Picker {
             let mut in_r = q.pad(8.0, 8.0, 8.0, 10.0);
             let m = in_r.top((cw - 16.0) * 9.0 / 16.0);
             self.shot(ui, it.source, m);
+            if it.min { if let Some(i) = self.pic(ui, icon(it.source)) { ui.g.image(&i, m.mid(44.0, 44.0), 0.0, Fit::Contain, 0); } }
             in_r.top(9.0);
             let mut name = in_r.pad(4.0, 0.0, 4.0, 0.0);
             if let Some(i) = self.pic(ui, icon(it.source)) { let s = name.left(16.0).mid(16.0, 16.0); ui.g.image(&i, s, 0.0, Fit::Contain, 0); name.left(7.0); }

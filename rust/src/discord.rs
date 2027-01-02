@@ -11,7 +11,7 @@ const GAP: Duration = Duration::from_secs(4);        // o Discord aceita umas 5 
 const CALM: Duration = Duration::from_millis(800);   // várias mudanças juntas viram uma
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Doing { Share { viewers: usize }, Watch(Vec<String>), Room }
+pub enum Doing { Share { viewers: usize, only: bool }, Watch(Vec<String>), Room }
 #[derive(Clone, PartialEq, Debug)]
 pub struct State { pub doing: Doing, pub people: usize, pub since: i64 }
 
@@ -44,7 +44,8 @@ fn build(s: &State) -> Value {
             let who = match &l[..] { [] => "alguém".into(), [a] => a.clone(), [h @ .., z] => format!("{} e {z}", h.join(", ")) };
             (cut(&who, 40), room)
         }
-        Doing::Share { viewers: v } => ("Transmitindo a tela".into(), match v { 0 => "Esperando alguém assistir".into(), 1 => "1 pessoa assistindo".into(), v => format!("{v} pessoas assistindo") }),
+        Doing::Share { viewers: v, only: true } => ("Transmitindo áudio".into(), match v { 0 => "Esperando alguém ouvir".into(), 1 => "1 pessoa ouvindo".into(), v => format!("{v} pessoas ouvindo") }),
+        Doing::Share { viewers: v, .. } => ("Transmitindo a tela".into(), match v { 0 => "Esperando alguém assistir".into(), 1 => "1 pessoa assistindo".into(), v => format!("{v} pessoas assistindo") }),
         Doing::Room => ("Na sala".into(), room),
     };
     (a["details"], a["state"]) = (details.into(), state.into());

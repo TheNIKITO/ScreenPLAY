@@ -34,6 +34,12 @@ Janela nativa vazia com D3D11 + Direct2D: 17 MB.
 - A ligação de mídia também leva um canal de dados "undefined": é ele que avisa o outro lado quando fecha.
 - As SDPs passam por tune_sdp (som estéreo 160 kbps, x-google-* no vídeo, HEVC antes de H.264).
 
+## Só o áudio (3.1.0)
+- `Source::Sound(pid)`: o som do programa dono da janela + um cartão parado (`media/program.rs`) como vídeo comum, 1 quadro por segundo.
+  Por isso a 2.1.0, a 3.0.0, as janelas separadas e o link do OBS funcionam sem mudança. O recado da sala ganhou `only` (quem não conhece ignora).
+- O título da janela nunca sai do PC: vai o nome do programa. Acaba quando o programa fecha, não quando a janela fecha.
+- Testes: `sala/15-audio.mjs`, `sala/16-audio-electron.mjs`, `so_audio.mjs` (usam `toca`, um tom inaudível).
+
 ## Estado em 27/12/2026 (3.0.0)
 - Tem tudo da 2.1.0: contas, grupos, conversas, arquivos até 1 GB, cartão dos links, Discord, salas, câmera, links do OBS, janelas separadas.
 - Dados em `%APPDATA%\ScreenPLAY` (a mesma pasta da Electron, com arquivos próprios). `import.rs` traz a conta e os ajustes da 2.1.0.

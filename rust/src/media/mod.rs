@@ -9,6 +9,7 @@ pub mod encode;
 pub mod gpu;
 pub mod opus;
 pub mod present;
+pub mod program;
 pub mod sources;
 pub mod video_in;
 pub mod video_out;

@@ -480,7 +480,7 @@ impl Stage {
     // ---------------- palco ----------------
     fn empty(&mut self, c: &mut Core, ui: &mut Ui, r: Rect, snap: &Snap) {
         let (t, mine) = (ui.th, snap.mine.is_some());
-        let (title, text) = if mine { ("Você está transmitindo", "As reações de quem assiste aparecem aqui. Quando outra pessoa transmitir, ela aparece aqui também.") } else { ("Ninguém está transmitindo agora", "Comece você: escolha um monitor, os dois juntos, uma janela ou a câmera.") };
+        let (title, text) = if mine { ("Você está transmitindo", "As reações de quem assiste aparecem aqui. Quando outra pessoa transmitir, ela aparece aqui também.") } else { ("Ninguém está transmitindo agora", "Comece você: escolha um monitor, os dois juntos, uma janela, a câmera ou só o áudio de um programa.") };
         let w = r.w - 48.0;
         let tall = ui.lines(text, txt(14.5), w).len() as f32 * 14.5 * 1.45;
         let mut b = r.mid(w, 56.0 + 14.0 + 27.0 + 4.0 + tall + if mine { 0.0 } else { 18.0 + 38.0 });
@@ -506,8 +506,8 @@ impl Stage {
         ui.g.fill(r.pad(0.0, 3.0, 0.0, 0.0), 10.0, back);
         ui.g.unclip();
         let busy = self.asked.as_ref().is_some_and(|a| a.0 == p.pid);
-        let what = format!("{}{}", if p.cam { "câmera · ".into() } else if p.screens > 1 { format!("{} monitores · ", p.screens) } else { String::new() }, if p.audio { "com som" } else { "sem som" });
-        let label = if busy { "Conectando…" } else { "Assistir" };
+        let what = if p.only { "só o áudio".to_string() } else { format!("{}{}", if p.cam { "câmera · ".into() } else if p.screens > 1 { format!("{} monitores · ", p.screens) } else { String::new() }, if p.audio { "com som" } else { "sem som" }) };
+        let label = if busy { "Conectando…" } else if p.only { "Ouvir" } else { "Assistir" };
         let go;
         if mini {
             let meta = r.h >= 100.0;
@@ -524,8 +524,8 @@ impl Stage {
             let art = r.h >= if check { 225.0 } else { 198.0 };
             let mut b = r.mid(r.w - 36.0, if art { 48.0 } else { 0.0 } + 26.0 + 8.0 + 20.0 + 16.0 + 38.0 + if check { 27.0 } else { 0.0 });
             if art {
-                let (row, n) = (b.top(48.0), if p.cam { 1 } else { p.screens.clamp(1, 3) } as f32);
-                for i in 0..n as usize { ui.g.icon(if p.cam { "cam" } else { "screen" }, rect(row.cx() - (n * 44.0 - 4.0) / 2.0 + i as f32 * 44.0, row.y, 40.0, 40.0), t.faint); }
+                let (row, n) = (b.top(48.0), if p.cam || p.only { 1 } else { p.screens.clamp(1, 3) } as f32);
+                for i in 0..n as usize { ui.g.icon(if p.cam { "cam" } else if p.only { "vol" } else { "screen" }, rect(row.cx() - (n * 44.0 - 4.0) / 2.0 + i as f32 * 44.0, row.y, 40.0, 40.0), t.faint); }
             }
             let l = b.top(26.0);
             let w = ui.width(&name, head(22.0)).min(l.w);
@@ -538,7 +538,7 @@ impl Stage {
             ui.label(l.pad(x + pill + 8.0 - l.x, 0.0, 0.0, 0.0), &what, txt(13.0), t.muted);
             b.top(16.0);
             go = ui.button(id(("assistir", &p.pid)), b.top(38.0).mid(170.0, 38.0), label, Btn::Primary, BtnOpt::default().off(busy)).click;
-            if check && p.audio {
+            if check && p.audio && !p.only {
                 b.top(8.0);
                 let (l, on) = (b.top(19.0), c.prefs.flag("assistir.mudo", false));
                 let w = 23.0 + ui.width("Entrar sem som", txt(13.0));
@@ -553,8 +553,8 @@ impl Stage {
         if (go || body.double) && !busy { acts.push(Act::Watch(p.pid.clone(), false)); }
         if body.right && !busy {
             let act = |icon, text: &str, a: Act| Item::new(icon, text, move |sp: &mut Sp, ui: &mut Ui| sp.stage.run(&mut sp.c, ui, a));
-            let mut items = vec![act("screen", "Assistir", Act::Watch(p.pid.clone(), false))];
-            if p.audio { items.push(act("mute", "Assistir sem som", Act::Watch(p.pid.clone(), true))); }
+            let mut items = vec![act(if p.only { "vol" } else { "screen" }, if p.only { "Ouvir" } else { "Assistir" }, Act::Watch(p.pid.clone(), false))];
+            if p.audio && !p.only { items.push(act("mute", "Assistir sem som", Act::Watch(p.pid.clone(), true))); }
             c.toggle_menu(Menu { items, at: ui.mouse(), up: false, from: 0, w: 0.0 });
         }
     }

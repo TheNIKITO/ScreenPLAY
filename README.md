@@ -1,6 +1,6 @@
 # ScreenPLAY
 
-Transmita a tela do seu PC para os amigos: um monitor, todos juntos, só uma janela ou a câmera, com ou sem o som do PC. **A câmera e o microfone só ligam se você escolher.**
+Transmita a tela do seu PC para os amigos: um monitor, todos juntos, só uma janela, a câmera ou só o áudio de um programa, com ou sem o som do PC. **A câmera e o microfone só ligam se você escolher.**
 
 ## Baixar
 
@@ -18,6 +18,7 @@ Na primeira vez o Windows pode mostrar "O Windows protegeu o computador": clique
 ### Assistindo
 
 - **Entrar sem som:** marque embaixo do botão **Assistir** (ou em Configurações → Transmissão) para a transmissão abrir muda.
+- **Só o áudio:** escolha um programa e os amigos ouvem só o som dele, sem ver a janela. Serve até com ele minimizado. Em navegador, vai o som de todas as abas.
 - **Dois monitores ou mais:** chegam juntos na mesma transmissão. O botão **Separar monitores** divide em quadros dentro do app ou em janelas do Windows.
 - **Tamanho livre:** puxe as bordas para mudar o tamanho e arraste a imagem para mudar de lugar. **Arrumar sozinho** volta ao automático.
 - **No OBS:** o botão de link na imagem copia o endereço para uma **Fonte de navegador**.

@@ -270,13 +270,14 @@ fn voice(c: &mut Core, ui: &mut Ui, r: &mut Rect) {
     ui.label(info.top(19.0).pad(20.0, 0.0, 0.0, 0.0), &place, txt(12.5), t.muted);
     if let Some(m) = mine {
         let v = m.viewers.len();
-        let what = if m.cam { "Câmera ao vivo".into() } else { format!("{}p{}{}", m.quality.h, m.quality.fps, if n > 1 { format!(" · {n} telas") } else { String::new() }) };
+        let only = m.audio == "only";
+        let what = if m.cam { "Câmera ao vivo".into() } else if only { "Só o áudio".into() } else { format!("{}p{}{}", m.quality.h, m.quality.fps, if n > 1 { format!(" · {n} telas") } else { String::new() }) };
         let line = info.top(19.0).pad(20.0, 0.0, 0.0, 0.0);
-        ui.label(line, &format!("● {what} · {v} assistindo"), txt(12.5), t.live);
+        ui.label(line, &format!("● {what} · {v} {}", if only { "ouvindo" } else { "assistindo" }), txt(12.5), t.live);
         let p = ui.hit(id("minha transmissão"), line);
-        let sound = match m.audio { "system" => "com o som do PC (sem o Discord)", "app" => "com o som da janela", "mic" => "com microfone", _ => "sem som" };
+        let sound = match m.audio { "system" => "com o som do PC (sem o Discord)", "app" => "com o som da janela", "mic" => "com microfone", "only" => "sem a imagem da janela", _ => "sem som" };
         let codec = if m.codec.is_empty() { String::new() } else { format!(" · {} na {}", m.codec, if m.hardware { "placa de vídeo" } else { "processador" }) };
-        ui.tip(&p, &format!("{what} · {v} {} · {sound}{codec}", if v == 1 { "pessoa assistindo" } else { "pessoas assistindo" }), Side::Above);
+        ui.tip(&p, &format!("{what} · {v} {} · {sound}{codec}", match (v, only) { (1, true) => "pessoa ouvindo", (_, true) => "pessoas ouvindo", (1, _) => "pessoa assistindo", _ => "pessoas assistindo" }), Side::Above);
     }
     if !inside {
         b.top(10.0);

@@ -414,7 +414,7 @@ impl Core {
         let show = s.filter(|_| self.prefs.flag("discord", true)).map(|s| {
             let name = |pid: &str| s.people.iter().find(|p| p.pid == pid).map_or("alguém".into(), |p| p.name.clone());
             let (doing, since) = match &s.mine {
-                Some(m) => (Doing::Share { viewers: m.viewers.len() }, m.since),
+                Some(m) => (Doing::Share { viewers: m.viewers.len(), only: m.audio == "only" }, m.since),
                 None if !s.watching.is_empty() => (Doing::Watch(s.watching.iter().map(|w| name(&w.pid)).collect()), s.watching.iter().map(|w| w.since).min().unwrap_or(0)),
                 None => (Doing::Room, s.since),
             };
@@ -453,7 +453,8 @@ impl Core {
     pub fn sharing(&self) -> bool { self.room.as_ref().is_some_and(|r| r.snap.mine.is_some()) }
     pub fn share(&self, s: Share) { if let Some(r) = &self.room { r.room.share(s); } }
     /// Começa a ver a transmissão de alguém (muda, se for a preferência — e sempre muda nos testes).
-    pub fn watch(&self, pid: &str) { if let Some(r) = &self.room { r.room.watch(pid, self.quiet || self.prefs.flag("assistir.mudo", false)); } }
+    /// Só o áudio nunca entra mudo: não haveria nada para ver.
+    pub fn watch(&self, pid: &str) { if let Some(r) = &self.room { let only = r.snap.people.iter().any(|p| p.pid == pid && p.only); r.room.watch(pid, self.quiet || !only && self.prefs.flag("assistir.mudo", false)); } }
 }
 
 /// O que os arquivos grandes contam para a janela. No máximo um pedido de pintar na fila.

@@ -12,7 +12,7 @@ fn who(s: &Snap, pid: &str) -> String { s.people.iter().find(|p| p.pid == pid).m
 fn tiles(l: &[Tile]) -> Vec<Value> { l.iter().map(|t| json!({ "nome": t.label, "tamanho": t.slot.get().map(|s| [s.size.0, s.size.1]) })).collect() }
 fn snap(s: &Snap) -> Value {
     json!({ "ev": "snap", "dentro": s.entered, "rede": s.net, "ok": s.net_ok, "eu": s.me, "dono": s.owner, "desde": s.since,
-        "gente": s.people.iter().map(|p| json!({ "pid": p.pid, "nome": p.name, "uid": p.uid, "tx": p.sharing, "seq": p.seq, "som": p.audio, "cam": p.cam, "telas": p.screens, "ordem": p.order, "ping": p.ping })).collect::<Vec<_>>(),
+        "gente": s.people.iter().map(|p| json!({ "pid": p.pid, "nome": p.name, "uid": p.uid, "tx": p.sharing, "seq": p.seq, "som": p.audio, "cam": p.cam, "so": p.only, "telas": p.screens, "ordem": p.order, "ping": p.ping })).collect::<Vec<_>>(),
         "vendo": s.watching.iter().map(|w| json!({ "pid": w.pid, "nome": who(s, &w.pid), "seq": w.seq, "telas": tiles(&w.tiles), "som": w.audio, "volume": w.volume, "mudo": w.muted })).collect::<Vec<_>>(),
         "minha": s.mine.as_ref().map(|m| json!({ "seq": m.seq, "telas": tiles(&m.screens), "vendo": m.viewers.iter().map(|v| who(s, v)).collect::<Vec<_>>(), "som": m.audio, "codec": m.codec, "placa": m.hardware, "qualidade": [m.quality.w, m.quality.h, m.quality.fps] })) })
 }
@@ -48,7 +48,7 @@ fn colors(slot: &Slot) -> windows::core::Result<Vec<[u8; 3]>> {
 fn main() {
     let canal = std::env::args().nth(1).expect("canal");
     assert!(std::env::var("SP_CONTA").is_ok(), "falta SP_CONTA=<uid>.<nome>");
-    unsafe { std::env::set_var("SP_MUDO", "1"); }
+    if std::env::var_os("SP_OUVE").is_none() { unsafe { std::env::set_var("SP_MUDO", "1"); } }   // SP_OUVE: só com o tom inaudível do `toca`
     let _ = windows::Win32::System::Com::CoIncrementMTAUsage;
     let db = Db::new(Auth::new(std::env::temp_dir().join("sala-teste-sem-conta.bin")), Arc::new(|_| {}));
     let last: Arc<Mutex<Arc<Snap>>> = Arc::default();
@@ -86,6 +86,12 @@ fn main() {
                 }).collect();
                 let h: u32 = arg(2).parse().unwrap_or(1080);
                 r.share(Share { sources, quality: Quality { w: h * 16 / 9, h, fps: arg(3).parse().unwrap_or(60) }, audio: arg(4) == "som", camera: None });
+            }
+            // só o áudio do programa dono da janela: audio <hwnd>
+            "audio" => {
+                use screenplay::media::program;
+                let pid = program::of(arg(1).parse().unwrap_or(0));
+                r.share(Share { sources: vec![(Source::Sound(pid), program::name(pid).unwrap_or_default())], quality: Quality { w: 1280, h: 720, fps: 10 }, audio: true, camera: None });
             }
             "para" => r.stop(),
             "reage" => r.react(&pid(arg(1)), arg(2)),

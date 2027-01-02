@@ -13,9 +13,9 @@ use windows::{
 };
 windows::core::link!("user32.dll" "system" fn PrintWindow(h: HWND, to: HDC, flags: u32) -> BOOL);
 
-/// `label` = como aparece no cartão; `short` = "Tela 1" (só com mais de um monitor); `main` = monitor principal.
+/// `label` = como aparece no cartão; `short` = "Tela 1" (só com mais de um monitor); `main` = monitor principal; `min` = janela minimizada (só serve para o áudio).
 #[derive(Clone, PartialEq, Debug)]
-pub struct Item { pub source: Source, pub label: String, pub short: String, pub main: bool }
+pub struct Item { pub source: Source, pub label: String, pub short: String, pub main: bool, pub min: bool }
 impl Item { pub fn screen(&self) -> bool { matches!(self.source, Source::Screen(_)) } }
 
 /// Os monitores (na ordem da mesa) e depois as janelas (a da frente primeiro).
@@ -27,18 +27,18 @@ pub fn list() -> Vec<Item> {
     let mut out: Vec<Item> = all.iter().enumerate().map(|(i, m)| {
         let name = if many { format!("Tela {}", i + 1) } else { "Tela inteira".into() };
         let size = format!("{}×{}", m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
-        Item { source: Source::Screen(m.handle), label: format!("{name} · {size}{}", if many && m.primary { " (principal)" } else { "" }), short: if many { name } else { String::new() }, main: m.primary }
+        Item { source: Source::Screen(m.handle), label: format!("{name} · {size}{}", if many && m.primary { " (principal)" } else { "" }), short: if many { name } else { String::new() }, main: m.primary, min: false }
     }).collect();
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL { unsafe { (*(out.0 as *mut Vec<HWND>)).push(h); } true.into() }
     let mut wins: Vec<HWND> = vec![];
     unsafe { let _ = EnumWindows(Some(each), LPARAM(&raw mut wins as isize)); }
-    out.extend(wins.into_iter().filter_map(|h| Some(Item { source: Source::Window(h.0 as isize), label: title(h)?, short: String::new(), main: false })));
+    out.extend(wins.into_iter().filter_map(|h| Some(Item { source: Source::Window(h.0 as isize), label: title(h)?, short: String::new(), main: false, min: unsafe { IsIconic(h).as_bool() } })));
     out
 }
-/// O nome da janela, se é de um programa aberto de verdade: aparece na barra de tarefas e não está minimizada.
+/// O nome da janela, se é de um programa aberto de verdade: aparece na barra de tarefas.
 fn title(h: HWND) -> Option<String> {
     unsafe {
-        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() { return None; }
+        if !IsWindowVisible(h).as_bool() { return None; }
         let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
         let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
         if owned && style & WS_EX_APPWINDOW.0 == 0 || style & WS_EX_TOOLWINDOW.0 != 0 { return None; }
@@ -58,9 +58,9 @@ fn title(h: HWND) -> Option<String> {
 fn answers(h: HWND) -> bool { unsafe { !IsHungAppWindow(h).as_bool() && SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 80, None).0 != 0 } }
 
 /// Papel de desenho do Windows: BGRA, de cima para baixo.
-struct Sheet { dc: HDC, bmp: HBITMAP, old: HGDIOBJ, px: *mut u8, w: i32, h: i32 }
+pub(super) struct Sheet { pub dc: HDC, bmp: HBITMAP, old: HGDIOBJ, px: *mut u8, w: i32, h: i32 }
 impl Sheet {
-    fn new(w: i32, h: i32) -> Option<Sheet> {
+    pub fn new(w: i32, h: i32) -> Option<Sheet> {
         if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) { return None; }
         unsafe {
             let dc = CreateCompatibleDC(None);
@@ -71,7 +71,7 @@ impl Sheet {
         }
     }
     fn len(&self) -> usize { self.w as usize * self.h as usize * 4 }
-    fn px(&self) -> &[u8] { unsafe { let _ = GdiFlush(); std::slice::from_raw_parts(self.px, self.len()) } }
+    pub fn px(&self) -> &[u8] { unsafe { let _ = GdiFlush(); std::slice::from_raw_parts(self.px, self.len()) } }
 }
 impl Drop for Sheet { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.old); let _ = DeleteObject(self.bmp.into()); let _ = DeleteDC(self.dc); } } }
 
@@ -79,7 +79,7 @@ impl Drop for Sheet { fn drop(&mut self) { unsafe { SelectObject(self.dc, self.o
 pub fn thumb(s: Source, max: (u32, u32)) -> Option<Picture> {
     #[cfg(feature = "teste")]
     if fake::on() { return fake::thumb(s, max); }
-    let (sheet, part) = match s { Source::Screen(m) => screen(m)?, Source::Window(h) => window(HWND(h as _))?, Source::Camera(_) => return None };
+    let (sheet, part) = match s { Source::Screen(m) => screen(m)?, Source::Window(h) if unsafe { IsIconic(HWND(h as _)).as_bool() } => return None, Source::Window(h) => window(HWND(h as _))?, Source::Camera(_) | Source::Sound(_) => return None };
     shrink(sheet.px(), sheet.w as usize, part, max)
 }
 fn screen(m: isize) -> Option<(Sheet, RECT)> {
@@ -174,8 +174,10 @@ mod fake {
     pub fn on() -> bool { many().is_some() }
     pub fn list() -> Option<Vec<Item>> {
         let n = many()?;
-        let mut l: Vec<Item> = (1..=n).map(|i| Item { source: Source::Screen(i), label: if n > 1 { format!("Tela {i} · 1920×1080{}", if i == 1 { " (principal)" } else { "" }) } else { "Tela inteira · 1920×1080".into() }, short: if n > 1 { format!("Tela {i}") } else { String::new() }, main: i == 1 }).collect();
-        l.extend(["Corrida Noturna", "Bloco de Notas", "Música para jogar - Navegador", "Fotos da viagem de fim de ano com um nome bem comprido.pdf - Leitor", "Calculadora"].iter().enumerate().map(|(i, s)| Item { source: Source::Window(i as isize + 1), label: s.to_string(), short: String::new(), main: false }));
+        let mut l: Vec<Item> = (1..=n).map(|i| Item { source: Source::Screen(i), label: if n > 1 { format!("Tela {i} · 1920×1080{}", if i == 1 { " (principal)" } else { "" }) } else { "Tela inteira · 1920×1080".into() }, short: if n > 1 { format!("Tela {i}") } else { String::new() }, main: i == 1, min: false }).collect();
+        l.extend(["Corrida Noturna", "Bloco de Notas", "Música para jogar - Navegador", "Fotos da viagem de fim de ano com um nome bem comprido.pdf - Leitor", "Calculadora"].iter().enumerate().map(|(i, s)| Item { source: Source::Window(i as isize + 1), label: s.to_string(), short: String::new(), main: false, min: i == 2 }));
+        // uma janela de verdade (a do tocador de teste)
+        if let Some(h) = std::env::var("SP_TOCA").ok().and_then(|h| h.parse().ok()) { l.push(Item { source: Source::Window(h), label: "Tocador de teste".into(), short: String::new(), main: false, min: true }); }
         Some(l)
     }
     pub fn dots(w: i32, h: i32, f: impl Fn(i32, i32) -> (u8, u8, u8)) -> Picture {
@@ -183,7 +185,8 @@ mod fake {
         Picture { w: w as u32, h: h as u32, frames: vec![Frame { px: px.into(), ms: 0 }] }
     }
     pub fn thumb(s: Source, max: (u32, u32)) -> Option<Picture> {
-        let (k, wide) = match s { Source::Screen(i) => (i as i32 * 3, true), Source::Window(i) => (i as i32, i % 3 != 2), Source::Camera(_) => return None };
+        let (k, wide) = match s { Source::Screen(i) => (i as i32 * 3, true), Source::Window(i) => (i as i32, i % 3 != 2), Source::Camera(_) | Source::Sound(_) => return None };
+        if s == Source::Window(3) { return None; }   // a minimizada
         let (w, h) = if wide { (max.0 as i32, max.1 as i32) } else { (max.1 as i32 * 4 / 5, max.1 as i32) };
         Some(dots(w, h, move |x, y| {
             let (u, v) = (x * 255 / w, y * 255 / h);

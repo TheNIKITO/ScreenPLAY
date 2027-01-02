@@ -16,7 +16,7 @@ use windows::{
 pub fn version() -> &'static str { env!("CARGO_PKG_VERSION") }
 /// Testes: o número fica numa marca que o teste troca dentro do arquivo, para fingir uma versão mais nova.
 #[cfg(feature = "teste")]
-pub fn version() -> &'static str { #[used] static MARK: [u8; 14] = *b"SPVERSAO=3.0.0"; static V: std::sync::OnceLock<String> = std::sync::OnceLock::new(); V.get_or_init(|| String::from_utf8_lossy(&unsafe { std::ptr::read_volatile(&MARK) }[9..]).into_owned()) }
+pub fn version() -> &'static str { #[used] static MARK: [u8; 14] = *concat!("SPVERSAO=", env!("CARGO_PKG_VERSION")).as_bytes().first_chunk().unwrap(); static V: std::sync::OnceLock<String> = std::sync::OnceLock::new(); V.get_or_init(|| String::from_utf8_lossy(&unsafe { std::ptr::read_volatile(&MARK) }[9..]).into_owned()) }
 /// O mesmo nome que a versão em Electron usa: atalhos fixados na barra e "iniciar com o Windows" continuam valendo.
 pub const APP_ID: &str = "com.screenplay.app";
 const EXE: &str = "ScreenPLAY.exe";

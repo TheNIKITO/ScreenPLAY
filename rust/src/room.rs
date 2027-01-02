@@ -57,7 +57,7 @@ pub struct Snap {
     pub since: i64,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Person { pub pid: String, pub uid: String, pub name: String, pub sharing: bool, pub seq: u64, pub audio: bool, pub cam: bool, pub screens: u32, pub order: u64, /** ms; `None` = sem ligação direta */ pub ping: Option<u32> }
+pub struct Person { pub pid: String, pub uid: String, pub name: String, pub sharing: bool, pub seq: u64, pub audio: bool, pub cam: bool, /** só o áudio de um programa: a imagem é um cartão parado */ pub only: bool, pub screens: u32, pub order: u64, /** ms; `None` = sem ligação direta */ pub ping: Option<u32> }
 #[derive(Clone)]
 pub struct Watch {
     pub pid: String, pub seq: u64,
@@ -76,7 +76,7 @@ pub struct Mine {
     pub screens: Vec<Tile>,
     /// Quem está vendo de fato (pid).
     pub viewers: Vec<String>,
-    /// "system" (PC sem Discord) | "app" (só a janela) | "mic" (o microfone, com a câmera) | "none"
+    /// "system" (PC sem Discord) | "app" (só a janela) | "mic" (o microfone, com a câmera) | "only" (só o áudio de um programa) | "none"
     pub audio: &'static str,
     /// É a minha câmera, não a tela.
     pub cam: bool,
@@ -194,7 +194,7 @@ fn truthy(v: &Value) -> bool { !matches!(v, Value::Null | Value::Bool(false)) &&
 impl Person {
     /// `sharing`, `seq`… do recado de alguém. O nome e a conta nunca vêm daqui: vêm da credencial conferida.
     fn state(&mut self, v: &Value) {
-        (self.sharing, self.seq, self.audio, self.cam) = (truthy(&v["sharing"]), num(&v["seq"]), truthy(&v["audio"]), truthy(&v["cam"]));
+        (self.sharing, self.seq, self.audio, self.cam, self.only) = (truthy(&v["sharing"]), num(&v["seq"]), truthy(&v["audio"]), truthy(&v["cam"]), truthy(&v["only"]));
         self.screens = num(&v["screens"]).clamp(1, 8) as u32;
     }
     fn read(v: &Value) -> Option<Person> {
@@ -202,7 +202,7 @@ impl Person {
         p.state(v);
         Some(p)
     }
-    fn json(&self) -> Value { json!({ "id": self.pid, "name": self.name, "uid": self.uid, "sharing": self.sharing, "seq": self.seq, "audio": self.audio, "cam": self.cam, "screens": self.screens, "order": self.order }) }
+    fn json(&self) -> Value { json!({ "id": self.pid, "name": self.name, "uid": self.uid, "sharing": self.sharing, "seq": self.seq, "audio": self.audio, "cam": self.cam, "only": self.only, "screens": self.screens, "order": self.order }) }
 }
 
 /// O que a sala precisa da conta. Nos testes pode ser de mentira: SP_CONTA=<uid>.<nome> (nada fala com o Firebase).
@@ -285,7 +285,7 @@ impl Fan {
     fn to(&self, id: u64, l: LayerId) { if let Some(s) = self.seats.lock().unwrap().iter_mut().find(|s| s.id == id) { for x in &mut s.lanes { x.next = (x.now != Some(l)).then_some(l); } } }
 }
 struct Track { id: usize, source: Source, /** segura a câmera ligada */ cam: Option<Arc<Camera>>, label: String, video: VideoOut, slot: Arc<Slot>, restarts: u32, missing: u32 }
-impl Track { fn there(&self) -> bool { match self.source { Source::Camera(_) => self.cam.as_ref().is_some_and(|c| c.on()), Source::Screen(h) => capture::screens().iter().any(|s| s.handle == h), Source::Window(h) => unsafe { IsWindow(Some(HWND(h as _))).as_bool() } } } }
+impl Track { fn there(&self) -> bool { match self.source { Source::Camera(_) => self.cam.as_ref().is_some_and(|c| c.on()), Source::Sound(_) => !self.video.gone(), Source::Screen(h) => capture::screens().iter().any(|s| s.handle == h), Source::Window(h) => unsafe { IsWindow(Some(HWND(h as _))).as_bool() } } } }
 /// Alguém recebendo a minha tela.
 struct Out { id: u64, conn: Conn, codec: Option<Codec>, est: u64, since: Option<Instant>, low: bool, turn: Option<Instant>, /** a internet dela acabou de engasgar */ stuck: bool, /** quantas vezes já caiu para a camada lenta */ falls: u32, tries: u32, rtt: u32 }
 struct Starting { tracks: Vec<Track>, fan: Arc<Fan>, quality: Quality, audio: bool, /** qual microfone, com a câmera (vazio = sem) */ mic: Option<String>, until: Instant, boost: Boost }
@@ -599,7 +599,7 @@ impl Actor {
         let Some(Link::Far { conn, id, .. }) = &self.link else { return };
         if *id != link { return; }
         let mut v = me.json();
-        v.as_object_mut().unwrap().retain(|k, _| ["sharing", "seq", "audio", "cam", "screens"].contains(&k.as_str()));
+        v.as_object_mut().unwrap().retain(|k, _| ["sharing", "seq", "audio", "cam", "only", "screens"].contains(&k.as_str()));
         (v["t"], v["token"]) = (if hello { "hello" } else { "state" }.into(), token.into());
         if hello { v["name"] = me.name.clone().into(); if me.order > 0 { v["order"] = me.order.into(); } }
         conn.json(&v);
@@ -608,7 +608,7 @@ impl Actor {
     fn state(&self) -> Person {
         let (uid, name) = self.door.me();
         let m = self.mine.as_ref();
-        Person { pid: self.me.clone(), uid, name: clean(&name), sharing: m.is_some(), seq: self.seq, audio: m.is_some_and(|m| m.audio.is_some()), cam: m.is_some_and(|m| m.tracks.iter().any(|t| t.cam.is_some())), screens: m.map_or(1, |m| m.tracks.len().max(1) as u32), order: self.person(&self.me).map_or(0, |p| p.order), ping: None }
+        Person { pid: self.me.clone(), uid, name: clean(&name), sharing: m.is_some(), seq: self.seq, audio: m.is_some_and(|m| m.audio.is_some()), cam: m.is_some_and(|m| m.tracks.iter().any(|t| t.cam.is_some())), only: m.is_some_and(|m| m.mode == "only"), screens: m.map_or(1, |m| m.tracks.len().max(1) as u32), order: self.person(&self.me).map_or(0, |p| p.order), ping: None }
     }
     /// Recado para quem cuida da sala (que pode ser eu).
     fn send(&mut self, v: Value) -> bool {
@@ -616,7 +616,7 @@ impl Actor {
     }
     fn send_state(&mut self) {
         let p = self.state();
-        self.send(json!({ "t": "state", "sharing": p.sharing, "seq": p.seq, "audio": p.audio, "cam": p.cam, "screens": p.screens }));
+        self.send(json!({ "t": "state", "sharing": p.sharing, "seq": p.seq, "audio": p.audio, "cam": p.cam, "only": p.only, "screens": p.screens }));
     }
     fn relay(&mut self, to: &str, msg: Value) -> bool { self.send(json!({ "t": "relay", "to": to, "msg": msg })) }
     fn from_room(&mut self, v: &Value) {
@@ -825,7 +825,7 @@ impl Actor {
             for p in next.iter().filter(|p| p.pid != self.me) {
                 match self.person(&p.pid) {
                     None => news.push((format!("{} entrou na sala", p.name), Sfx::Join)),
-                    Some(o) if p.sharing && !o.sharing => news.push((if p.cam { format!("{} ligou a câmera", p.name) } else if p.screens > 1 { format!("{} começou a transmitir {} monitores", p.name, p.screens) } else { format!("{} começou a transmitir", p.name) }, Sfx::Live)),
+                    Some(o) if p.sharing && !o.sharing => news.push((if p.cam { format!("{} ligou a câmera", p.name) } else if p.only { format!("{} começou a transmitir só o áudio", p.name) } else if p.screens > 1 { format!("{} começou a transmitir {} monitores", p.name, p.screens) } else { format!("{} começou a transmitir", p.name) }, Sfx::Live)),
                     Some(o) if !p.sharing && o.sharing => news.push((format!("{} parou de transmitir", p.name), Sfx::LiveEnd)),
                     _ => {}
                 }
@@ -1016,6 +1016,7 @@ impl Actor {
         let Some(st) = &self.starting else { return };
         if Instant::now() < st.until && st.tracks.iter().any(|t| !t.video.gone() && t.video.size().0 == 0) { return; }
         let mut st = self.starting.take().unwrap();
+        let only = st.tracks.iter().find_map(|t| match t.source { Source::Sound(pid) => Some(pid), _ => None });
         let (mut lost, mut error) = (vec![], String::new());
         st.tracks.retain(|t| {
             if !t.video.gone() { return true; }
@@ -1024,10 +1025,11 @@ impl Actor {
             false
         });
         if st.tracks.is_empty() && st.mic.is_some() { self.toast(camera::GONE, Tone::Err); return; }
+        if only.is_some_and(|pid| st.tracks.is_empty() || !AudioOut::hears(pid)) { self.toast("Não consegui pegar o som desse programa. Veja se ele ainda está aberto e tente de novo.", Tone::Err); trash(st); return; }
         if st.tracks.is_empty() { self.toast(format!("Não foi possível capturar a tela: {error}"), Tone::Err); return; }
         for l in lost { self.toast(format!("Não consegui capturar {l} — transmitindo sem ele."), Tone::Warn); }
         // O som: do PC inteiro sem o Discord, ou só do programa da janela. O microfone só vai com a câmera, e só se a pessoa escolher um.
-        let (sound, mode) = match st.tracks[0].source { Source::Window(h) => (Sound::Window(h), "app"), _ => (Sound::Computer, "system") };
+        let (sound, mode) = match st.tracks[0].source { Source::Window(h) => (Sound::Window(h), "app"), Source::Sound(pid) => (Sound::Program(pid), "only"), _ => (Sound::Computer, "system") };
         let screen = st.audio && st.mic.is_none();
         let works = screen && AudioOut::works();
         if screen && !works { self.toast("Não consegui pegar o som do PC — transmitindo sem som.", Tone::Warn); }
@@ -1089,11 +1091,12 @@ impl Actor {
                 continue;
             }
             let label = if t.label.is_empty() { "Um monitor".to_string() } else { t.label.clone() };
-            let cam = t.cam.is_some();
+            let (cam, sound) = (t.cam.is_some(), matches!(t.source, Source::Sound(_)));
             trash(t);
             if m.tracks.is_empty() {
                 self.stop_share(false);
                 if cam { self.toast(camera::GONE, Tone::Warn); }
+                else if sound { self.toast(format!("{label} fechou — a transmissão do áudio terminou."), Tone::Warn); }
                 else if there { self.toast("A captura da tela parou sozinha. Clique em Transmitir para voltar.", Tone::Warn); }
                 return;
             }
@@ -1221,8 +1224,8 @@ impl Actor {
         let Some(m) = &mut self.mine else { return };
         if m.news_at.is_some_and(|t| now >= t) {
             m.news_at = None;
-            let names = std::mem::take(&mut m.news);
-            let text = match &names[..] { [] => None, [a] => Some(format!("{a} está assistindo sua tela")), [l @ .., z] => Some(format!("{} e {z} estão assistindo sua tela", l.join(", "))) };
+            let (names, only) = (std::mem::take(&mut m.news), m.mode == "only");
+            let text = match &names[..] { [] => None, [a] => Some(if only { format!("{a} está ouvindo seu áudio") } else { format!("{a} está assistindo sua tela") }), [l @ .., z] => Some(format!("{} e {z} estão {}", l.join(", "), if only { "ouvindo seu áudio" } else { "assistindo sua tela" })) };
             if let Some(t) = text { self.toast(t, Tone::Info); self.say(Ev::Sfx(Sfx::Viewer)); }
         }
         let Some(m) = &mut self.mine else { return };

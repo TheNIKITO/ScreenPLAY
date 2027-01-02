@@ -1,5 +1,5 @@
 //! O som que vai junto com a transmissão: o PC inteiro menos o Discord e o próprio ScreenPLAY, só o programa da janela, ou o microfone (com a câmera).
-use super::{audio, opus};
+use super::{audio, opus, program};
 use crate::net::rtc::AudioFrame;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -8,14 +8,13 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND},
+        Foundation::CloseHandle,
         Media::Audio::*,
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             Diagnostics::ToolHelp::*,
             Threading::{AvSetMmThreadCharacteristicsW, GetCurrentProcessId},
         },
-        UI::WindowsAndMessaging::GetWindowThreadProcessId,
     },
     core::{Interface, Result, w},
 };
@@ -24,7 +23,7 @@ const SKIP: [&str; 4] = ["discord.exe", "discordptb.exe", "discordcanary.exe", "
 const TICK: usize = 480;   // 10 ms
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Sound { Computer, Window(isize) }
+pub enum Sound { Computer, Window(isize), /** pid */ Program(u32) }
 
 pub type OnAudio = Arc<dyn Fn(Arc<AudioFrame>) + Send + Sync>;
 
@@ -77,6 +76,8 @@ impl AudioOut {
         *OK.get_or_init(|| std::thread::spawn(|| unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); audio::capture_process(GetCurrentProcessId()).is_ok() }).join().unwrap_or(false))
     }
 
+    /// Dá para pegar o som deste programa? (chamar de uma thread com COM)
+    pub fn hears(pid: u32) -> bool { pid != 0 && audio::capture_process(pid).is_ok() }
     /// O microfone, junto com a câmera. `Err` = o Windows não abriu.
     pub fn mic(id: &str, out: OnAudio) -> Result<AudioOut> {
         let caps = Arc::new(Mutex::new(HashMap::from([(0, Cap::mic(id)?)])));
@@ -157,7 +158,8 @@ fn run(stop: &AtomicBool, caps: &Mutex<HashMap<u32, Cap>>, out: OnAudio) {
 /// Abre a captura dos programas que começaram a fazer som e fecha a dos que pararam.
 fn refresh(sound: Sound, caps: &Mutex<HashMap<u32, Cap>>, failed: &mut HashSet<u32>) {
     let wanted: HashSet<u32> = match sound {
-        Sound::Window(h) => { let mut pid = 0; unsafe { GetWindowThreadProcessId(HWND(h as _), Some(&mut pid)); } HashSet::from([pid]) }
+        Sound::Window(h) => HashSet::from([program::of(h)]),
+        Sound::Program(pid) => HashSet::from([pid]),
         Sound::Computer => {
             let (procs, with_sound) = (processes(), sessions().unwrap_or_default());
             let me = unsafe { GetCurrentProcessId() };

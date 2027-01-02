@@ -10,7 +10,8 @@ export async function token(contas, email) {
 // real = captura a tela de verdade (senão, a tela falsa do Chromium). ficha = de token(): o Rust confere a assinatura dela.
 // rele = endereço do serviço de ajuda (rele.mjs); com ele, só conecta passando por lá, como quem tem internet fechada.
 export async function abre({ perfil, porta, uid, nick, sala, ficha, real = false, rele = '', extra = [], exe = fileURLToPath(new URL('../../dist/win-unpacked/ScreenPLAY.exe', import.meta.url)) }) {
-  const env = { ...process.env, TAV_PROFILE: `${perfil}g`, TAV_NO_DISCORD: '1', TAV_POP_AT: '-24000,-24000', TAV_HIDDEN: '1', TAV_RELAY_URL: rele || 'http://127.0.0.1:9/' }; delete env.ELECTRON_RUN_AS_NODE;
+  const env = { ...process.env, TAV_PROFILE: `${perfil}g`, TAV_NO_DISCORD: '1', TAV_POP_AT: '-24000,-24000', TAV_HIDDEN: '1', TAV_UPDATE_URL: 'http://127.0.0.1:9/', TAV_RELAY_URL: rele || 'http://127.0.0.1:9/' }; delete env.ELECTRON_RUN_AS_NODE;
+  // TAV_UPDATE_URL: sem isso a 2.1.0 acha a versão nova no GitHub e instala por cima do ScreenPLAY de verdade deste PC.
   const falso = real ? [] : ['--use-fake-device-for-media-stream=device-count=2', '--use-fake-ui-for-media-stream'];
   const proc = spawn(exe, [`--remote-debugging-port=${porta}`, '--mute-audio', ...falso, ...extra], { env, stdio: 'ignore' });
   let page = null;

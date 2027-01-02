@@ -95,7 +95,7 @@ export async function targets(port) {
 // Abre uma cópia: TAV_PROFILE separado, invisível (TAV_HIDDEN), popups fora da tela, sem Discord, relé falso.
 export async function launch({ profile, port, uid, nick, room, extra = [] }) {
   const env = {
-    ...process.env, TAV_PROFILE: profile + (N || ''), TAV_NO_DISCORD: '1', TAV_POP_AT: '-24000,-24000', TAV_HIDDEN: '1',
+    ...process.env, TAV_PROFILE: profile + (N || ''), TAV_NO_DISCORD: '1', TAV_POP_AT: '-24000,-24000', TAV_HIDDEN: '1', TAV_UPDATE_URL: process.env.TAV_UPDATE_URL || (EXE ? 'http://127.0.0.1:9/' : ''),
     TAV_RELAY_URL: 'http://127.0.0.1:9/',
   };
   delete env.ELECTRON_RUN_AS_NODE;
